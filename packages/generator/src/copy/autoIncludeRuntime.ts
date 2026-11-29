@@ -10,7 +10,6 @@ import {
   sendSSENestedRelationBatch,
   sendSSEPageMeta,
   runSingleResultSSE,
-  emitTerminalSSEError,
   safeSendError,
   setByPath,
   withSSE,
@@ -31,6 +30,7 @@ import {
   type ModelRelationMap,
   type AutoIncludeStage,
 } from './autoIncludePlanner'
+import { createClientGoneChecker, stripInternalAtScope, buildPublicForStage, startAutoIncludeRoot, handleAutoIncludeFallback, prepareAutoIncludeRoot } from './autoIncludeShared'
 import type { AutoIncludeProgressiveVariantConfig } from './routeConfig'
 import {
   isGuardedAutoIncludeBaseOp,
@@ -71,13 +71,6 @@ type ParentEntry = RowPair & {
   locator: Array<number | string>
 }
 
-function createClientGoneChecker(
-  res: Response,
-  signal?: AbortSignal,
-): () => boolean {
-  return () => signal?.aborted === true || res.writableEnded || res.destroyed
-}
-
 function readPath(source: Record<string, unknown>, path: string): unknown {
   if (path === '') return source
   const parts = path.split('.')
@@ -87,20 +80,6 @@ function readPath(source: Record<string, unknown>, path: string): unknown {
     cursor = cursor[part]
   }
   return cursor
-}
-
-function stripInternalAtScope(
-  target: Record<string, unknown>,
-  internalPaths: string[],
-  scopePath: string,
-): void {
-  const prefix = scopePath === '' ? '' : scopePath + '.'
-  for (const fullPath of internalPaths) {
-    if (!fullPath.startsWith(prefix)) continue
-    const relative = fullPath.slice(prefix.length)
-    if (relative === '' || relative.includes('.')) continue
-    delete target[relative]
-  }
 }
 
 function mergeWhere(
@@ -132,21 +111,6 @@ function emptyResultFor(isList: boolean): unknown {
   return isList ? [] : null
 }
 
-function buildPublicForStage(
-  result: unknown,
-  internalFieldPaths: string[],
-  scopePath: string,
-): unknown {
-  const process = (item: unknown): unknown => {
-    if (!isPlainObject(item)) return item
-    const copy: Record<string, unknown> = { ...item }
-    stripInternalAtScope(copy, internalFieldPaths, scopePath)
-    return copy
-  }
-  if (Array.isArray(result)) return result.map(process)
-  return process(result)
-}
-
 function normalizeKey(v: unknown): string {
   if (v === null || v === undefined) return '\u0000'
   if (typeof v === 'bigint') return 'B' + v.toString()
@@ -165,21 +129,6 @@ function groupStagesByDepth(stages: AutoIncludeStage[]): AutoIncludeStage[][] {
   return Array.from(byDepth.keys())
     .sort((a, b) => a - b)
     .map((d) => byDepth.get(d) as AutoIncludeStage[])
-}
-
-function handleAutoIncludeFallback(
-  options: RunAutoIncludeOptions,
-  message: string,
-): Promise<void> {
-  if (options.variantConfig.fallback === 'error') {
-    emitTerminalSSEError(options.res, message)
-    return Promise.resolve()
-  }
-  return runSingleResultSSE({
-    req: options.req,
-    res: options.res,
-    coreQueryFn: options.coreQueryFn,
-  })
 }
 
 function findManyUnsupportedReason(plan: AutoIncludePlan): string | null {
@@ -219,6 +168,32 @@ function singleUnsupportedReason(plan: AutoIncludePlan): string | null {
   return null
 }
 
+function collectChildEntry(entry: ParentEntry, segment: string, next: ParentEntry[]): void {
+  const internalValue = entry.internal[segment]
+  const publicValue = entry.public[segment]
+  if (Array.isArray(internalValue) && Array.isArray(publicValue)) {
+    const length = Math.min(internalValue.length, publicValue.length)
+    for (let i = 0; i < length; i++) {
+      const internalItem = internalValue[i]
+      const publicItem = publicValue[i]
+      if (isPlainObject(internalItem) && isPlainObject(publicItem)) {
+        next.push({
+          internal: internalItem,
+          public: publicItem,
+          locator: [...entry.locator, segment, i],
+        })
+      }
+    }
+    return
+  }
+  if (isPlainObject(internalValue) && isPlainObject(publicValue)) {
+    next.push({
+      internal: internalValue,
+      public: publicValue,
+      locator: [...entry.locator, segment],
+    })
+  }
+}
 function collectParentEntries(
   rootPairs: RowPair[],
   parentPath: string,
@@ -233,32 +208,7 @@ function collectParentEntries(
   let entries = initial
   for (const segment of parentPath.split('.')) {
     const next: ParentEntry[] = []
-    for (const entry of entries) {
-      const internalValue = entry.internal[segment]
-      const publicValue = entry.public[segment]
-      if (Array.isArray(internalValue) && Array.isArray(publicValue)) {
-        const length = Math.min(internalValue.length, publicValue.length)
-        for (let i = 0; i < length; i++) {
-          const internalItem = internalValue[i]
-          const publicItem = publicValue[i]
-          if (isPlainObject(internalItem) && isPlainObject(publicItem)) {
-            next.push({
-              internal: internalItem,
-              public: publicItem,
-              locator: [...entry.locator, segment, i],
-            })
-          }
-        }
-        continue
-      }
-      if (isPlainObject(internalValue) && isPlainObject(publicValue)) {
-        next.push({
-          internal: internalValue,
-          public: publicValue,
-          locator: [...entry.locator, segment],
-        })
-      }
-    }
+    for (const entry of entries) collectChildEntry(entry, segment, next)
     entries = next
   }
   return entries
@@ -353,6 +303,35 @@ async function runOneStageSingle(options: {
   sendSSEField(res, stage.relationPath, publicResult)
 }
 
+function stageExecutionContext(plan: AutoIncludePlan, res: Response, isAborted: () => boolean) {
+  return { internalFieldPaths: plan.internalFieldPaths, res, isAborted }
+}
+
+function createStageReporter(res: Response, plan: AutoIncludePlan, signal?: AbortSignal) {
+  let completed = 0
+  let stageErrorMessage: string | null = null
+  const isAborted = () =>
+    stageErrorMessage !== null ||
+    signal?.aborted === true ||
+    res.writableEnded ||
+    res.destroyed
+  async function run(stage: AutoIncludeStage, operation: () => Promise<void>): Promise<void> {
+    try {
+      await operation()
+    } catch (err) {
+      if (isAborted()) return
+      console.error(LOG_PREFIX, 'stage failed:', stage.relationPath, err)
+      stageErrorMessage = mapError(err).message
+      return
+    }
+    if (isAborted()) return
+    completed++
+    const ok = sendSSEProgress(res, stage.relationPath, completed, plan.stages.length)
+    if (!ok) return
+  }
+  return { run, isAborted, error: () => stageErrorMessage }
+}
+
 async function runAutoIncludeSingle(
   options: RunAutoIncludeOptions,
   plan: AutoIncludePlan,
@@ -385,74 +364,46 @@ async function runAutoIncludeSingle(
       return
     }
 
-    const internal: Record<string, unknown> = { ...rootResult }
-    const publicRoot: Record<string, unknown> = { ...rootResult }
-    stripInternalAtScope(publicRoot, plan.internalFieldPaths, '')
-
-    const publicState: Record<string, unknown> = { ...publicRoot }
-    for (const [k, v] of Object.entries(publicRoot)) {
-      if (isClientGone()) return
-      const okField = sendSSEField(res, k, v)
-      if (!okField) return
-    }
-
-    if (isClientGone()) return
-    const okStart = sendSSEProgress(res, 'root', 0, plan.stages.length)
-    if (!okStart) return
+    const { internal, publicRoot, publicState } = prepareAutoIncludeRoot(rootResult, plan)
+    if (!startAutoIncludeRoot(res, publicRoot, isClientGone, plan)) return
 
     const groups = groupStagesByDepth(plan.stages)
-    let completed = 0
-    let stageErrorMessage: string | null = null
-    const isAborted = () =>
-      stageErrorMessage !== null ||
-      signal?.aborted === true ||
-      res.writableEnded ||
-      res.destroyed
-
+    const reporter = createStageReporter(res, plan, signal)
+    const isAborted = reporter.isAborted
+    function processSingleStage(stage: AutoIncludeStage): Promise<void> {
+      if (isAborted()) return Promise.resolve()
+      return reporter.run(
+        stage,
+        () => runOneStageSingle({
+          extended,
+          models,
+          stage,
+          internal,
+          publicState,
+          ...stageExecutionContext(plan, res, isAborted),
+        }),
+      )
+    }
     for (const group of groups) {
       if (isClientGone()) return
-      if (stageErrorMessage) break
+      if (reporter.error()) break
 
-      await mapLimited(group, STAGE_CONCURRENCY, async (stage) => {
-        if (isAborted()) return
-        try {
-          await runOneStageSingle({
-            extended,
-            models,
-            stage,
-            internal,
-            publicState,
-            internalFieldPaths: plan.internalFieldPaths,
-            res,
-            isAborted,
-          })
-        } catch (err) {
-          if (isAborted()) return
-          console.error(LOG_PREFIX, 'stage failed:', stage.relationPath, err)
-          stageErrorMessage = mapError(err).message
-          return
-        }
-        if (isAborted()) return
-        completed++
-        const ok = sendSSEProgress(
-          res,
-          stage.relationPath,
-          completed,
-          plan.stages.length,
-        )
-        if (!ok) return
-      })
+      await mapLimited(group, STAGE_CONCURRENCY, processSingleStage)
     }
 
-    if (isClientGone()) return
+    function finishSingleResponse(): void {
+      if (isClientGone()) return
 
-    if (stageErrorMessage) {
-      safeSendError(res, stageErrorMessage)
-      return
+      const stageErrorMessage = reporter.error()
+      if (stageErrorMessage) {
+        safeSendError(res, stageErrorMessage)
+        return
+      }
+
+      if (res.writableEnded || res.destroyed) return
+      sendSSEResult(res, publicState)
     }
-
-    if (res.writableEnded || res.destroyed) return
-    sendSSEResult(res, publicState)
+    finishSingleResponse()
   })
 }
 
@@ -532,6 +483,19 @@ function groupRelatedRows(
   return grouped
 }
 
+function relationForParent(fkVal: unknown, rel: AutoIncludeStage['relationField'], grouped: Map<string, unknown[]>): unknown {
+  if (fkVal === undefined || fkVal === null) return emptyResultFor(rel.isList)
+  const matches = grouped.get(normalizeKey(fkVal)) ?? []
+  if (rel.isList) return matches
+  return matches.length > 0 ? matches[0] : null
+}
+
+function appendStageRows(children: unknown[], partial: unknown): void {
+  if (Array.isArray(partial)) {
+    for (const child of partial) children.push(child)
+  }
+}
+
 async function runOneStageMany(options: {
   extended: unknown
   models: Record<string, ModelRelationMap>
@@ -565,15 +529,21 @@ async function runOneStageMany(options: {
     )
   }
 
-  if (parentEntries.length === 0) {
+  function sendStageBatch(values: unknown[]): void {
     if (stage.depth === 1) {
-      sendSSERelationBatch(res, stage.relationPath, [])
-    } else {
-      sendSSENestedRelationBatch(res, stage.relationPath, stage.depth, [])
+      sendSSERelationBatch(res, stage.relationPath, values)
+      return
     }
+    const attachments = parentEntries.map((entry, i) => ({
+      locator: entry.locator,
+      value: values[i],
+    }))
+    sendSSENestedRelationBatch(res, stage.relationPath, stage.depth, attachments)
+  }
+  if (parentEntries.length === 0) {
+    sendStageBatch([])
     return
   }
-
   const internalParents = parentEntries.map((p) => p.internal)
   const distinctValues = collectDistinctParentValues(internalParents, parentKey)
   const delegate: PrismaDelegate = getDelegate(
@@ -595,9 +565,7 @@ async function runOneStageMany(options: {
     if (ip) injectedChildPath = ip
     const partial = await delegate.findMany(args)
     if (isAborted()) return
-    if (Array.isArray(partial)) {
-      for (const c of partial) children.push(c)
-    }
+    appendStageRows(children, partial)
   }
 
   const effectivePaths = injectedChildPath
@@ -605,47 +573,29 @@ async function runOneStageMany(options: {
     : internalFieldPaths
 
   const grouped = groupRelatedRows(children, childKey)
-  const publicValues: unknown[] = new Array(parentEntries.length)
+  function attachStageResults(): unknown[] {
+    const publicValues: unknown[] = new Array(parentEntries.length)
 
-  for (let i = 0; i < parentEntries.length; i++) {
-    const entry = parentEntries[i]
-    const fkVal = entry.internal[parentKey]
-    let internalVal: unknown
+    for (let i = 0; i < parentEntries.length; i++) {
+      const entry = parentEntries[i]
+      const internalVal = relationForParent(entry.internal[parentKey], rel, grouped)
 
-    if (fkVal === undefined || fkVal === null) {
-      internalVal = emptyResultFor(rel.isList)
-    } else {
-      const matches = grouped.get(normalizeKey(fkVal)) ?? []
-      if (rel.isList) {
-        internalVal = matches
-      } else {
-        internalVal = matches.length > 0 ? matches[0] : null
-      }
+      const publicVal = buildPublicForStage(
+        internalVal,
+        effectivePaths,
+        stage.relationPath,
+      )
+
+      entry.internal[stage.relationName] = internalVal
+      entry.public[stage.relationName] = publicVal
+      publicValues[i] = publicVal
     }
 
-    const publicVal = buildPublicForStage(
-      internalVal,
-      effectivePaths,
-      stage.relationPath,
-    )
-
-    entry.internal[stage.relationName] = internalVal
-    entry.public[stage.relationName] = publicVal
-    publicValues[i] = publicVal
+    return publicValues
   }
-
+  const publicValues = attachStageResults()
   if (isAborted()) return
-
-  if (stage.depth === 1) {
-    sendSSERelationBatch(res, stage.relationPath, publicValues)
-    return
-  }
-
-  const attachments = parentEntries.map((entry, i) => ({
-    locator: entry.locator,
-    value: publicValues[i],
-  }))
-  sendSSENestedRelationBatch(res, stage.relationPath, stage.depth, attachments)
+  sendStageBatch(publicValues)
 }
 
 function buildRootPairs(
@@ -683,50 +633,29 @@ async function processFindManyStages(args: {
 }): Promise<string | null> {
   const { extended, models, plan, rootPairs, res, signal } = args
   const groups = groupStagesByDepth(plan.stages)
-  let completed = 0
-  let stageErrorMessage: string | null = null
-  const isAborted = () =>
-    stageErrorMessage !== null ||
-    signal?.aborted === true ||
-    res.writableEnded ||
-    res.destroyed
-
+  const reporter = createStageReporter(res, plan, signal)
+  const isAborted = reporter.isAborted
   for (const group of groups) {
     if (signal?.aborted === true || res.writableEnded || res.destroyed)
-      return stageErrorMessage
-    if (stageErrorMessage) break
+      return reporter.error()
+    if (reporter.error()) break
 
-    await mapLimited(group, STAGE_CONCURRENCY, async (stage) => {
-      if (isAborted()) return
+    await mapLimited(group, STAGE_CONCURRENCY, (stage) => {
+      if (isAborted()) return Promise.resolve()
       const parentEntries = collectParentEntries(rootPairs, stage.parentPath)
-      try {
-        await runOneStageMany({
+      return reporter.run(
+        stage,
+        () => runOneStageMany({
           extended,
           models,
           stage,
           parentEntries,
-          internalFieldPaths: plan.internalFieldPaths,
-          res,
-          isAborted,
-        })
-      } catch (err) {
-        if (isAborted()) return
-        console.error(LOG_PREFIX, 'stage failed:', stage.relationPath, err)
-        stageErrorMessage = mapError(err).message
-        return
-      }
-      if (isAborted()) return
-      completed++
-      const ok = sendSSEProgress(
-        res,
-        stage.relationPath,
-        completed,
-        plan.stages.length,
+          ...stageExecutionContext(plan, res, isAborted),
+        }),
       )
-      if (!ok) return
     })
   }
-  return stageErrorMessage
+  return reporter.error()
 }
 
 async function fetchRootAndCount(args: {
@@ -796,6 +725,17 @@ async function runPaginatedRoot(args: {
   })
 }
 
+function pageHasMore(rootArgs: Record<string, unknown>, rootRows: unknown[], total: number): boolean {
+  const skip = typeof rootArgs.skip === 'number' ? rootArgs.skip : 0
+  const takeRaw =
+    typeof rootArgs.take === 'number' ? rootArgs.take : rootRows.length
+  const absTake = Math.abs(takeRaw)
+  return (
+    absTake > 0 &&
+    rootRows.length >= absTake &&
+    skip + rootRows.length < total
+  )
+}
 async function runAutoIncludeManyOrPaginated(
   options: RunAutoIncludeOptions,
   plan: AutoIncludePlan,
@@ -833,14 +773,7 @@ async function runAutoIncludeManyOrPaginated(
           })
           rootRows = r.data
           total = r.count
-          const skip = typeof rootArgs.skip === 'number' ? rootArgs.skip : 0
-          const takeRaw =
-            typeof rootArgs.take === 'number' ? rootArgs.take : rootRows.length
-          const absTake = Math.abs(takeRaw)
-          hasMore =
-            absTake > 0 &&
-            rootRows.length >= absTake &&
-            skip + rootRows.length < total
+          hasMore = pageHasMore(rootArgs, rootRows, total)
         } else {
           const rootDelegate = getDelegate(extended, delegateKey)
           const result = await rootDelegate.findMany(rootArgs)
@@ -888,19 +821,22 @@ async function runAutoIncludeManyOrPaginated(
         signal,
       })
 
-      if (isClientGone()) return
+      function finishManyResponse(): void {
+        if (isClientGone()) return
 
-      if (stageError) {
-        safeSendError(res, stageError)
-        return
-      }
+        if (stageError) {
+          safeSendError(res, stageError)
+          return
+        }
 
-      if (res.writableEnded || res.destroyed) return
-      if (isPaginated) {
-        sendSSEResult(res, { data: publicRows, total, hasMore })
-      } else {
-        sendSSEResult(res, publicRows)
+        if (res.writableEnded || res.destroyed) return
+        if (isPaginated) {
+          sendSSEResult(res, { data: publicRows, total, hasMore })
+        } else {
+          sendSSEResult(res, publicRows)
+        }
       }
+      finishManyResponse()
     },
   )
 }

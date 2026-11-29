@@ -1,3 +1,4 @@
+import { opKindFor, readOperations, writeOperations } from './routeOperations'
 import type { DMMF } from '@prisma/generator-helper'
 import { generateRouteConfigType } from './generateRouteConfigType'
 import type { ImportStyle } from '../utils/resolveImportStyle'
@@ -9,40 +10,6 @@ import { OPERATION_METADATA } from '../copy/operationDefinitions'
 function pathExpr(suffix: string): string {
   if (!suffix) return `basePath || '/'`
   return `\`\${basePath}${suffix}\``
-}
-
-function opKindFor(opName: string): string {
-  switch (opName) {
-    case 'findUnique':
-    case 'findUniqueOrThrow':
-      return 'readUnique'
-    case 'findMany':
-    case 'findFirst':
-    case 'findFirstOrThrow':
-    case 'findManyPaginated':
-    case 'count':
-    case 'aggregate':
-    case 'groupBy':
-      return 'read'
-    case 'create':
-      return 'create'
-    case 'createMany':
-    case 'createManyAndReturn':
-      return 'createMany'
-    case 'update':
-      return 'update'
-    case 'updateMany':
-    case 'updateManyAndReturn':
-      return 'updateMany'
-    case 'upsert':
-      return 'upsert'
-    case 'delete':
-      return 'delete'
-    case 'deleteMany':
-      return 'deleteMany'
-    default:
-      return 'noop'
-  }
 }
 
 function emitReadOp(
@@ -125,10 +92,8 @@ export function generateHonoRouterFunction({
     (m) => `  ${modelName}${m.name.charAt(0).toUpperCase() + m.name.slice(1)},`,
   ).join('\n')
 
-  const readOps = OPERATION_METADATA.filter((m) => m.kind === 'read')
-  const writeOps = OPERATION_METADATA.filter(
-    (m) => m.kind === 'write' || m.kind === 'batch',
-  ).filter((m) => m.name !== 'updateEach')
+  const readOps = readOperations()
+  const writeOps = writeOperations()
 
   const readOpBlocks = readOps.map((m) => emitReadOp(m, modelName)).join('\n\n')
   const writeOpBlocks = writeOps

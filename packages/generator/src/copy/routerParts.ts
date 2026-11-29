@@ -75,35 +75,18 @@ export type HonoOpConfig<TEnv extends HonoEnvBase> = NormalizedOperationConfig<
   HonoAfterHook<TEnv>
 >
 
-export async function parseQueryMiddleware(c: HandlerContext): Promise<void> {
+async function parseQueryMiddleware(c: HandlerContext): Promise<void> {
   const raw = c.req.query() as Record<string, unknown>
   if (raw && Object.keys(raw).length > 0) {
     c.set('parsedQuery', parseQueryParams(raw) as Record<string, unknown>)
   }
 }
 
-export async function parseBodyAsQueryMiddleware(
-  c: HandlerContext,
-): Promise<void> {
-  let body: unknown
-  try {
-    body = await c.req.json()
-  } catch {
-    throw new HTTPException(400, {
-      message: 'Request body must be a JSON object',
-    })
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new HTTPException(400, {
-      message: 'Request body must be a JSON object',
-    })
-  }
-  c.set('parsedQuery', sanitizeKeys(body as Record<string, unknown>))
+function isObjectBody(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-export async function parseWriteBodyMiddleware(
-  c: HandlerContext,
-): Promise<void> {
+async function readObjectBody(c: HandlerContext): Promise<Record<string, unknown>> {
   let body: unknown
   try {
     body = await c.req.json()
@@ -112,15 +95,25 @@ export async function parseWriteBodyMiddleware(
       message: 'Request body must be a JSON object',
     })
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+  if (!isObjectBody(body)) {
     throw new HTTPException(400, {
       message: 'Request body must be a JSON object',
     })
   }
+  return body
+}
+
+async function parseBodyAsQueryMiddleware(c: HandlerContext): Promise<void> {
+  const body = await readObjectBody(c)
+  c.set('parsedQuery', sanitizeKeys(body))
+}
+
+async function parseWriteBodyMiddleware(c: HandlerContext): Promise<void> {
+  const body = await readObjectBody(c)
   c.set('body', body)
 }
 
-export async function parseUpdateEachBodyMiddleware(
+async function parseUpdateEachBodyMiddleware(
   c: HandlerContext,
 ): Promise<void> {
   let body: unknown
@@ -193,7 +186,7 @@ export function opConfigFor<TEnv extends HonoEnvBase>(
   return normalizeHonoOperation<TEnv>(raw)
 }
 
-export function createShapeMiddleware<
+function createShapeMiddleware<
   TCtx,
   TPrisma,
   TEnv extends HonoEnvBase,
@@ -209,7 +202,7 @@ export function createShapeMiddleware<
       input.config as Partial<GuardPolicy>,
     ).validateResolvedShapes,
   }
-  return async (c: Context<GeneratedHonoEnv<TEnv>>): Promise<void> => {
+  const prepareContext = (c: Context<GeneratedHonoEnv<TEnv>>) => {
     const vars = c as unknown as HandlerContext
     vars.set('operationOverride', input.opConfig.override)
     const getContext = memoizeContext(() => input.config.resolveContext?.(c))
@@ -223,12 +216,20 @@ export function createShapeMiddleware<
     )
     if (merged) vars.set('routeConfig', { pagination: merged })
 
+    return vars
+  }
+  const resolveCaller = (c: Context<GeneratedHonoEnv<TEnv>>, vars: HandlerContext) => {
     const headerName = input.config.guard?.variantHeader || 'x-api-variant'
     const headerValue = c.req.header(headerName)
     const caller =
       input.config.guard?.resolveVariant?.(c) ?? headerValue ?? undefined
     if (typeof caller === 'string') vars.set('guardCaller', caller)
 
+    return caller
+  }
+  const prepareRouting = (c: Context<GeneratedHonoEnv<TEnv>>) => {
+    const vars = prepareContext(c)
+    const caller = resolveCaller(c, vars)
     const resolution = resolveOperationVariantKey(
       input.opConfig.guardRouting,
       caller,
@@ -241,7 +242,7 @@ export function createShapeMiddleware<
       // legacy key keeps the pre-1.x public shape for existing typed hooks
       if (!resolution.ok) vars.set('guardVariantFailure', resolution)
       vars.set('guardVariantStageFailure', routed)
-      return
+      return null
     }
     vars.set('guardVariantStageFailure', undefined)
     vars.set('guardVariantFailure', undefined)
@@ -249,6 +250,12 @@ export function createShapeMiddleware<
     if (routed.variantKey !== undefined)
       vars.set('guardVariantKey', routed.variantKey)
 
+    return { vars, routed }
+  }
+  return async (c: Context<GeneratedHonoEnv<TEnv>>): Promise<void> => {
+    const routing = prepareRouting(c)
+    if (!routing) return
+    const { vars, routed } = routing
     const guard = await prepareGuardOperation(routed, {
       guardShape: input.opConfig.guardShape,
       opKind: input.opKind,
@@ -279,7 +286,7 @@ export function createShapeMiddleware<
   }
 }
 
-export function createSettleGuard<TEnv extends HonoEnvBase>(): (
+function createSettleGuard<TEnv extends HonoEnvBase>(): (
   c: Context<GeneratedHonoEnv<TEnv>>,
 ) => void {
   return (c: Context<GeneratedHonoEnv<TEnv>>): void => {
@@ -314,7 +321,7 @@ async function runAfterHooks<TEnv extends HonoEnvBase>(
   return undefined
 }
 
-export function sendResult(c: HandlerContext): Response {
+function sendResult(c: HandlerContext): Response {
   const data = c.get('resultData')
   const status = (c.get('resultStatus') as number | undefined) ?? 200
   if (data === undefined) {
@@ -340,6 +347,87 @@ export function sendError(c: HandlerContext, error: unknown): Response {
   )
 }
 
+function createParsedRoute<TCtx, TPrisma, TEnv extends HonoEnvBase>(
+  input: {
+    config: HonoRouteConfigLike<TCtx, TEnv>
+    opConfig: HonoOpConfig<TEnv>
+    opKind: OpKind
+    handler: (c: HandlerContext) => Promise<void>
+    parse?: 'query' | 'body'
+    dropGuard: boolean
+    settleBeforeHooks: boolean
+  },
+  mode: 'read' | 'write',
+): (c: Context<GeneratedHonoEnv<TEnv>>) => Promise<Response> {
+  const shape = createShapeMiddleware<TCtx, TPrisma, TEnv>(input)
+  const settleGuard = createSettleGuard<TEnv>()
+  const parseFn =
+    mode === 'write'
+      ? parseWriteBodyMiddleware
+      : input.parse === 'query' ? parseQueryMiddleware : parseBodyAsQueryMiddleware
+  const prepareOperation = async (
+    c: Context<GeneratedHonoEnv<TEnv>>,
+  ): Promise<{ ok: false; response: Response } | { ok: true; variantHooks: HonoOpConfig<TEnv>['variantHooks'][string] | undefined }> => {
+    if (input.settleBeforeHooks) settleGuard(c)
+
+    const operationBefore = await runBeforeHooks<TEnv>(
+      input.opConfig.operationBefore,
+      c,
+    )
+    if (operationBefore) return { ok: false, response: operationBefore }
+
+    if (!input.settleBeforeHooks) settleGuard(c)
+
+    const key = (c as unknown as HandlerContext).get('guardVariantKey')
+    const variantHooks =
+      key !== undefined ? input.opConfig.variantHooks[key] : undefined
+
+    const variantBefore = await runBeforeHooks<TEnv>(
+      variantHooks?.before ?? [],
+      c,
+    )
+    if (variantBefore) return { ok: false, response: variantBefore }
+    return { ok: true, variantHooks }
+  }
+  const completeOperation = async (
+    c: Context<GeneratedHonoEnv<TEnv>>,
+    variantHooks: HonoOpConfig<TEnv>['variantHooks'][string] | undefined,
+  ): Promise<Response> => {
+    const variantAfter = await runAfterHooks<TEnv>(
+      variantHooks?.after ?? [],
+      c,
+    )
+    if (variantAfter) return variantAfter
+    const operationAfter = await runAfterHooks<TEnv>(
+      input.opConfig.operationAfter,
+      c,
+    )
+    if (operationAfter) return operationAfter
+    return sendResult(c as unknown as HandlerContext)
+  }
+  const executeOperation = async (c: Context<GeneratedHonoEnv<TEnv>>): Promise<Response> => {
+    const prepared = await prepareOperation(c)
+    if (!prepared.ok) return prepared.response
+    await input.handler(c as unknown as HandlerContext)
+    return completeOperation(c, prepared.variantHooks)
+  }
+  return async (c: Context<GeneratedHonoEnv<TEnv>>): Promise<Response> => {
+    try {
+      const authorized = await runBeforeHooks<TEnv>(
+        input.opConfig.authorize ? [input.opConfig.authorize] : [],
+        c,
+      )
+      if (authorized) return authorized
+      await parseFn(c as unknown as HandlerContext)
+      await shape(c)
+
+      return await executeOperation(c)
+    } catch (error: unknown) {
+      return sendError(c as unknown as HandlerContext, error)
+    }
+  }
+}
+
 export function createReadRoute<
   TCtx,
   TPrisma,
@@ -353,55 +441,7 @@ export function createReadRoute<
   dropGuard: boolean
   settleBeforeHooks: boolean
 }): (c: Context<GeneratedHonoEnv<TEnv>>) => Promise<Response> {
-  const shape = createShapeMiddleware<TCtx, TPrisma, TEnv>(input)
-  const settleGuard = createSettleGuard<TEnv>()
-  const parseFn =
-    input.parse === 'query' ? parseQueryMiddleware : parseBodyAsQueryMiddleware
-  return async (c: Context<GeneratedHonoEnv<TEnv>>): Promise<Response> => {
-    try {
-      const authorized = await runBeforeHooks<TEnv>(
-        input.opConfig.authorize ? [input.opConfig.authorize] : [],
-        c,
-      )
-      if (authorized) return authorized
-      await parseFn(c as unknown as HandlerContext)
-      await shape(c)
-
-      if (input.settleBeforeHooks) settleGuard(c)
-
-      const operationBefore = await runBeforeHooks<TEnv>(
-        input.opConfig.operationBefore,
-        c,
-      )
-      if (operationBefore) return operationBefore
-
-      if (!input.settleBeforeHooks) settleGuard(c)
-
-      const key = (c as unknown as HandlerContext).get('guardVariantKey')
-      const variantHooks =
-        key !== undefined ? input.opConfig.variantHooks[key] : undefined
-
-      const variantBefore = await runBeforeHooks<TEnv>(
-        variantHooks?.before ?? [],
-        c,
-      )
-      if (variantBefore) return variantBefore
-      await input.handler(c as unknown as HandlerContext)
-      const variantAfter = await runAfterHooks<TEnv>(
-        variantHooks?.after ?? [],
-        c,
-      )
-      if (variantAfter) return variantAfter
-      const operationAfter = await runAfterHooks<TEnv>(
-        input.opConfig.operationAfter,
-        c,
-      )
-      if (operationAfter) return operationAfter
-      return sendResult(c as unknown as HandlerContext)
-    } catch (error: unknown) {
-      return sendError(c as unknown as HandlerContext, error)
-    }
-  }
+  return createParsedRoute<TCtx, TPrisma, TEnv>(input, 'read')
 }
 
 export function createWriteRoute<
@@ -416,53 +456,7 @@ export function createWriteRoute<
   dropGuard: boolean
   settleBeforeHooks: boolean
 }): (c: Context<GeneratedHonoEnv<TEnv>>) => Promise<Response> {
-  const shape = createShapeMiddleware<TCtx, TPrisma, TEnv>(input)
-  const settleGuard = createSettleGuard<TEnv>()
-  return async (c: Context<GeneratedHonoEnv<TEnv>>): Promise<Response> => {
-    try {
-      const authorized = await runBeforeHooks<TEnv>(
-        input.opConfig.authorize ? [input.opConfig.authorize] : [],
-        c,
-      )
-      if (authorized) return authorized
-      await parseWriteBodyMiddleware(c as unknown as HandlerContext)
-      await shape(c)
-
-      if (input.settleBeforeHooks) settleGuard(c)
-
-      const operationBefore = await runBeforeHooks<TEnv>(
-        input.opConfig.operationBefore,
-        c,
-      )
-      if (operationBefore) return operationBefore
-
-      if (!input.settleBeforeHooks) settleGuard(c)
-
-      const key = (c as unknown as HandlerContext).get('guardVariantKey')
-      const variantHooks =
-        key !== undefined ? input.opConfig.variantHooks[key] : undefined
-
-      const variantBefore = await runBeforeHooks<TEnv>(
-        variantHooks?.before ?? [],
-        c,
-      )
-      if (variantBefore) return variantBefore
-      await input.handler(c as unknown as HandlerContext)
-      const variantAfter = await runAfterHooks<TEnv>(
-        variantHooks?.after ?? [],
-        c,
-      )
-      if (variantAfter) return variantAfter
-      const operationAfter = await runAfterHooks<TEnv>(
-        input.opConfig.operationAfter,
-        c,
-      )
-      if (operationAfter) return operationAfter
-      return sendResult(c as unknown as HandlerContext)
-    } catch (error: unknown) {
-      return sendError(c as unknown as HandlerContext, error)
-    }
-  }
+  return createParsedRoute<TCtx, TPrisma, TEnv>(input, 'write')
 }
 
 export function createUpdateEachRoute<

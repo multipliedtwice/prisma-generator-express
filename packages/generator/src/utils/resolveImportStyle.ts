@@ -7,41 +7,59 @@ export type ImportStyle = 'none' | 'js' | 'ts'
 const VALID_OVERRIDES = new Set(['auto', 'none', 'js', 'ts'])
 const NODE_MODULE_KEYWORDS = new Set(['node16', 'node18', 'nodenext'])
 
+function readQuotedText(input: string, start: number): { text: string; next: number } {
+  const quote = input[start]
+  let i = start + 1
+  let text = quote
+  while (i < input.length) {
+    const c = input[i]
+    text += c
+    if (c === '\\' && i + 1 < input.length) {
+      text += input[i + 1]
+      i += 2
+      continue
+    }
+    i++
+    if (c === quote) break
+  }
+  return { text, next: i }
+}
+
+function jsonCommentEnd(
+  input: string,
+  start: number,
+  current: string,
+  next: string | undefined,
+): number | null {
+  if (current !== '/') return null
+  let i = start
+  if (next === '/') {
+    while (i < input.length && input[i] !== '\n') i++
+    return i
+  }
+  if (next === '*') {
+    i += 2
+    while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i++
+    return i + 2
+  }
+  return null
+}
+
 function stripJsonComments(input: string): string {
   let out = ''
   let i = 0
-  let inString = false
-  let stringChar = ''
   while (i < input.length) {
     const c = input[i]
     const next = input[i + 1]
-    if (inString) {
-      out += c
-      if (c === '\\' && i + 1 < input.length) {
-        out += input[i + 1]
-        i += 2
-        continue
-      }
-      if (c === stringChar) inString = false
-      i++
-      continue
-    }
     if (c === '"' || c === "'") {
-      inString = true
-      stringChar = c
-      out += c
-      i++
+      const quoted = readQuotedText(input, i)
+      out += quoted.text
+      i = quoted.next
       continue
     }
-    if (c === '/' && next === '/') {
-      while (i < input.length && input[i] !== '\n') i++
-      continue
-    }
-    if (c === '/' && next === '*') {
-      i += 2
-      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/'))
-        i++
-      i += 2
+    const commentEnd = jsonCommentEnd(input, i, c, next)
+    if (commentEnd !== null) {
+      i = commentEnd
       continue
     }
     out += c
@@ -150,6 +168,33 @@ function readPackageType(startDir: string): string | null {
   }
 }
 
+function importStyleFromCompiler(
+  compilerOptions: Record<string, unknown>,
+): ImportStyle | null {
+  if (compilerOptions.allowImportingTsExtensions === true) return 'ts'
+
+  const moduleVal = String(compilerOptions.module ?? '').toLowerCase()
+  const moduleResolution = String(
+    compilerOptions.moduleResolution ?? '',
+  ).toLowerCase()
+
+  if (
+    NODE_MODULE_KEYWORDS.has(moduleVal) ||
+    NODE_MODULE_KEYWORDS.has(moduleResolution)
+  ) {
+    return 'js'
+  }
+  if (
+    moduleResolution === 'bundler' ||
+    moduleResolution === 'classic' ||
+    moduleResolution === 'node'
+  ) {
+    return 'none'
+  }
+
+  return null
+}
+
 export function resolveImportStyle(options: GeneratorOptions): ImportStyle {
   const config = (options.generator.config || {}) as Record<string, string>
   const raw =
@@ -181,26 +226,8 @@ export function resolveImportStyle(options: GeneratorOptions): ImportStyle {
     ? readTsConfig(tsconfigPath)
     : {}
 
-  if (compilerOptions.allowImportingTsExtensions === true) return 'ts'
-
-  const moduleVal = String(compilerOptions.module ?? '').toLowerCase()
-  const moduleResolution = String(
-    compilerOptions.moduleResolution ?? '',
-  ).toLowerCase()
-
-  if (
-    NODE_MODULE_KEYWORDS.has(moduleVal) ||
-    NODE_MODULE_KEYWORDS.has(moduleResolution)
-  ) {
-    return 'js'
-  }
-  if (
-    moduleResolution === 'bundler' ||
-    moduleResolution === 'classic' ||
-    moduleResolution === 'node'
-  ) {
-    return 'none'
-  }
+  const compilerStyle = importStyleFromCompiler(compilerOptions)
+  if (compilerStyle !== null) return compilerStyle
 
   const pkgType = readPackageType(startDir) || readPackageType(schemaDir)
   if (pkgType === 'module') return 'js'

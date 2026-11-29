@@ -306,3 +306,129 @@ for (const target of ['express', 'fastify', 'hono'] as const) {
     })
   })
 }
+
+describe('Hono parsed route channels', () => {
+  it('keeps authorization, parsing, guards and hooks ordered for reads and writes', async () => {
+    const project = await writeEmittedRouterProject({
+      target: 'hono',
+      model: ARTICLE_MODEL,
+    })
+    cleanups.push(project.cleanup)
+    const module = await importEmittedRouter(project.routerPath)
+    const router = module.ArticleRouter
+    if (typeof router !== 'function')
+      throw new Error('Missing emitted ArticleRouter')
+    const app = new Hono<{ Variables: { prisma: Record<string, unknown> } }>()
+    const recorded = recordingDelegate()
+    const order: string[] = []
+    let denied = false
+    app.use('*', async (c, next) => {
+      c.set('prisma', recorded.prisma)
+      await next()
+    })
+    const hooks = (kind: 'read' | 'write') => ({
+      authorize: () => {
+        order.push(`${kind}:authorize`)
+        if (denied) return new Response('{}', { status: 403 })
+      },
+      shape: () => {
+        order.push(`${kind}:guard`)
+        return kind === 'read' ? shape : { data: { id: true, site_id: true } }
+      },
+      before: [
+        () => {
+          order.push(`${kind}:before`)
+        },
+      ],
+      after: [
+        () => {
+          order.push(`${kind}:after`)
+        },
+      ],
+      override: ({ input }: { input: Record<string, unknown> }) => {
+        order.push(`${kind}:handler`)
+        return input
+      },
+    })
+    app.route(
+      '/',
+      router({
+        addModelPrefix: false,
+        disableOpenApi: true,
+        queryBuilder: false,
+        guardResolutionOrder: 'before-hooks',
+        validateResolvedShapes: true,
+        resolveContext: () => ({ tenantId: 'tenant-a' }),
+        findMany: hooks('read'),
+        create: hooks('write'),
+      }),
+    )
+    const read = await app.request('/?take=2')
+    const readBody = await read.json()
+    expect(read.status, JSON.stringify(readBody)).toBe(200)
+    expect(readBody).toMatchObject({ take: 2 })
+    expect(order).toEqual([
+      'read:authorize',
+      'read:guard',
+      'read:before',
+      'read:handler',
+      'read:after',
+    ])
+    order.length = 0
+    const postRead = await app.request('/read', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"take":3}',
+    })
+    expect(postRead.status).toBe(200)
+    expect(await postRead.json()).toMatchObject({ take: 3 })
+    expect(order).toEqual([
+      'read:authorize',
+      'read:guard',
+      'read:before',
+      'read:handler',
+      'read:after',
+    ])
+    order.length = 0
+    const write = await app.request('/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"data":{"id":"new","site_id":"tenant-a"}}',
+    })
+    expect(write.status).toBe(201)
+    expect(await write.json()).toMatchObject({
+      data: { id: 'new', site_id: 'tenant-a' },
+    })
+    expect(order).toEqual([
+      'write:authorize',
+      'write:guard',
+      'write:before',
+      'write:handler',
+      'write:after',
+    ])
+    for (const path of ['/read', '/']) {
+      order.length = 0
+      const invalid = await app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{',
+      })
+      expect(invalid.status).toBe(400)
+      expect(await invalid.json()).toEqual({
+        message: 'Request body must be a JSON object',
+      })
+      expect(order).toEqual([
+        path === '/read' ? 'read:authorize' : 'write:authorize',
+      ])
+    }
+    denied = true
+    order.length = 0
+    const refused = await app.request('/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{',
+    })
+    expect(refused.status).toBe(403)
+    expect(order).toEqual(['write:authorize'])
+  })
+})

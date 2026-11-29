@@ -17,7 +17,7 @@ export const README_PATH = resolve(REPO_ROOT, 'README.md')
 export const GUIDE_PATH = resolve(REPO_ROOT, 'docs/guide.md')
 
 /** The single fenced `lang` block between the named markers. */
-export function extractMarkedBlock(
+function extractMarkedBlock(
   markdown: string,
   name: string,
   lang: string,

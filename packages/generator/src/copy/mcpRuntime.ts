@@ -450,10 +450,36 @@ export function createMcpWriteTool(
   return createMcpOperationTool(input, true)
 }
 
-function createMcpOperationTool(
+function assertNoTransportHooks(
+  opConfig: NormalizedOperationConfig<McpHook, McpHook>,
+  location: string,
+): void {
+  const hookViolations: string[] = []
+  if (opConfig.authorize !== undefined) hookViolations.push('authorize')
+  if (opConfig.operationBefore.length > 0) hookViolations.push('before')
+  if (opConfig.operationAfter.length > 0) hookViolations.push('after')
+  for (const [key, hooks] of Object.entries(opConfig.variantHooks)) {
+    if (hooks.before.length > 0)
+      hookViolations.push('variants.' + key + '.before')
+    if (hooks.after.length > 0)
+      hookViolations.push('variants.' + key + '.after')
+  }
+  if (hookViolations.length > 0) {
+    throw new Error(
+      location +
+        ': the REST configuration defines hooks (' +
+        hookViolations.join(', ') +
+        '). MCP refuses to expose an operation whose transport-specific policy ' +
+        'would be silently ignored. Remove the hooks or keep the operation REST-only.',
+    )
+  }
+
+}
+
+function validateMcpOperation(
   input: CreateMcpReadToolInput | CreateMcpWriteToolInput,
   write: boolean,
-): McpToolContribution {
+): { location: string; writeStrategy: McpWriteStrategy } {
   const operationName: string = input.operation
   if (write && operationName === 'updateEach') {
     throw new Error(
@@ -496,6 +522,41 @@ function createMcpOperationTool(
         'AndReturn) instead.',
     )
   }
+  return { location, writeStrategy }
+}
+
+function validateStaticWriteShapes(
+  opConfig: NormalizedOperationConfig<McpHook, McpHook>,
+  location: string,
+  write: boolean,
+): void {
+  // write schemas are narrowed from a STATIC shape only: a dynamic write
+  // shape would need an opaque data/where surface, which MCP refuses
+  if (write) {
+    const shapes =
+      opConfig.guardRouting.kind === 'named'
+        ? Object.entries(opConfig.guardShape as Record<string, unknown>)
+        : [['', opConfig.guardShape] as const]
+    for (const [key, entry] of shapes) {
+      if (typeof entry === 'function') {
+        throw new Error(
+          location +
+            (key ? ' variant "' + key + '"' : '') +
+            ': dynamic (function) write shapes are refused. MCP write tools ' +
+            'advertise a schema narrowed from a static shape; use static ' +
+            'shapes (per-tenant variants for tenant-forced values).',
+        )
+      }
+    }
+  }
+
+}
+
+function createMcpOperationTool(
+  input: CreateMcpReadToolInput | CreateMcpWriteToolInput,
+  write: boolean,
+): McpToolContribution {
+  const { location, writeStrategy } = validateMcpOperation(input, write)
   // the guard method the core invokes: schemas and shape validation follow it
   const schemaOperation = isWriteOperation(input.operation)
     ? effectiveWriteOperation(input.operation, writeStrategy)
@@ -516,45 +577,8 @@ function createMcpOperationTool(
     )
   }
 
-  const hookViolations: string[] = []
-  if (opConfig.authorize !== undefined) hookViolations.push('authorize')
-  if (opConfig.operationBefore.length > 0) hookViolations.push('before')
-  if (opConfig.operationAfter.length > 0) hookViolations.push('after')
-  for (const [key, hooks] of Object.entries(opConfig.variantHooks)) {
-    if (hooks.before.length > 0)
-      hookViolations.push('variants.' + key + '.before')
-    if (hooks.after.length > 0)
-      hookViolations.push('variants.' + key + '.after')
-  }
-  if (hookViolations.length > 0) {
-    throw new Error(
-      location +
-        ': the REST configuration defines hooks (' +
-        hookViolations.join(', ') +
-        '). MCP refuses to expose an operation whose transport-specific policy ' +
-        'would be silently ignored. Remove the hooks or keep the operation REST-only.',
-    )
-  }
-
-  // write schemas are narrowed from a STATIC shape only: a dynamic write
-  // shape would need an opaque data/where surface, which MCP refuses
-  if (write) {
-    const shapes =
-      opConfig.guardRouting.kind === 'named'
-        ? Object.entries(opConfig.guardShape as Record<string, unknown>)
-        : [['', opConfig.guardShape] as const]
-    for (const [key, entry] of shapes) {
-      if (typeof entry === 'function') {
-        throw new Error(
-          location +
-            (key ? ' variant "' + key + '"' : '') +
-            ': dynamic (function) write shapes are refused. MCP write tools ' +
-            'advertise a schema narrowed from a static shape; use static ' +
-            'shapes (per-tenant variants for tenant-forced values).',
-        )
-      }
-    }
-  }
+  assertNoTransportHooks(opConfig, location)
+  validateStaticWriteShapes(opConfig, location, write)
 
   const isList =
     input.operation === 'findMany' || input.operation === 'findManyPaginated'
@@ -577,6 +601,20 @@ function createMcpOperationTool(
     modelIndex: input.modelIndex,
   }
 
+  const forEachStaticShape = (visit: (shape: unknown, loc: string) => void): void => {
+    const routing = opConfig.guardRouting
+    if (routing.kind === 'named') {
+      for (const key of routing.keys) {
+        const entry = (opConfig.guardShape as Record<string, unknown>)[key]
+        // a function variant is resolved per call; its contracts are
+        // enforced after resolution, not here
+        if (typeof entry === 'function') continue
+        visit(entry, location + ' variant "' + key + '"')
+      }
+    } else {
+      visit(opConfig.guardShape, location)
+    }
+  }
   return {
     model: input.model,
     operation: input.operation,
@@ -584,26 +622,9 @@ function createMcpOperationTool(
     validate(shared: McpSharedOptions): void {
       const shapeIsObject = isPlainObject(opConfig.guardShape)
       if (isList && shapeIsObject) {
-        const routing = opConfig.guardRouting
-        if (routing.kind === 'named') {
-          for (const key of routing.keys) {
-            const entry = (opConfig.guardShape as Record<string, unknown>)[key]
-            // a function variant is resolved per call; its contracts are
-            // enforced after resolution, not here
-            if (typeof entry === 'function') continue
-            requireListShapeTake(
-              entry,
-              location + ' variant "' + key + '"',
-              shared.defaultLimit,
-            )
-          }
-        } else {
-          requireListShapeTake(
-            opConfig.guardShape,
-            location,
-            shared.defaultLimit,
-          )
-        }
+        forEachStaticShape((shape, loc) => {
+          requireListShapeTake(shape, loc, shared.defaultLimit)
+        })
       }
       // guard-config validity per exposed variant — the COMPLETE shape,
       // not just where: guard 1.33 rejects (or crashes on) invalid cursor,
@@ -624,16 +645,7 @@ function createMcpOperationTool(
         }
       }
       if (shapeIsObject) {
-        const routing = opConfig.guardRouting
-        if (routing.kind === 'named') {
-          for (const key of routing.keys) {
-            const entry = (opConfig.guardShape as Record<string, unknown>)[key]
-            if (typeof entry === 'function') continue
-            checkShape(entry, location + ' variant "' + key + '"')
-          }
-        } else {
-          checkShape(opConfig.guardShape, location)
-        }
+        forEachStaticShape(checkShape)
       }
     },
 
@@ -826,7 +838,7 @@ async function runMcpCall(deps: {
 
     // pre-guard take normalization for list queries: take must be a positive
     // integer (the guard rejects anything else); above maxLimit clamps down
-    if (isList) {
+    const normalizeListTake = (): void => {
       const current = holder.value as Record<string, unknown>
       const raw = current.take
       if (raw === undefined) {
@@ -857,6 +869,8 @@ async function runMcpCall(deps: {
       }
     }
 
+    if (isList) normalizeListTake()
+
     // 7. execute — the SAME shared stage REST uses. Write cores read their
     // arguments from ctx.body, exactly like the REST write routes: the tool
     // arguments ARE the request body.
@@ -874,42 +888,7 @@ async function runMcpCall(deps: {
       },
     )
 
-    const transformed = transformResult(result)
-    const json = JSON.stringify(transformed)
-
-    // 9. result-size enforcement on the final serialized payload
-    const bytes = new TextEncoder().encode(json).byteLength
-    if (bytes > shared.maxResultBytes) {
-      // a write is already COMMITTED here: an error would invite a retry
-      // (a duplicate create, a second update). Report success with the
-      // result omitted instead; reads keep the narrowing error.
-      if (write) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                committed: true,
-                resultOmitted: true,
-                message:
-                  input.operation +
-                  ' on ' +
-                  input.model +
-                  ' was committed. Its result (' +
-                  bytes +
-                  ' UTF-8 bytes) exceeds the MCP result-size cap of ' +
-                  shared.maxResultBytes +
-                  ' bytes and was omitted. Do not retry; read the affected records with a narrower select.',
-              }),
-            },
-          ],
-        }
-      }
-      throw new McpResultSizeError(shared.maxResultBytes)
-    }
-
-    // 10. MCP response encoding
-    return { content: [{ type: 'text', text: json }] }
+    return encodeMcpResult(result, input, shared, write)
   } catch (error) {
     // actionable MCP-specific failures keep their message in EVERY
     // environment — classifyError would strip them under NODE_ENV=production
@@ -922,6 +901,50 @@ async function runMcpCall(deps: {
     const classified = classifyError(error)
     return isErrorResult(classified.message, classified.status)
   }
+}
+
+function encodeMcpResult(
+  result: unknown,
+  input: CreateMcpReadToolInput | CreateMcpWriteToolInput,
+  shared: McpSharedOptions,
+  write: boolean,
+): { content: Array<{ type: 'text'; text: string }> } {
+  const transformed = transformResult(result)
+  const json = JSON.stringify(transformed)
+
+  // 9. result-size enforcement on the final serialized payload
+  const bytes = new TextEncoder().encode(json).byteLength
+  if (bytes > shared.maxResultBytes) {
+    // a write is already COMMITTED here: an error would invite a retry
+    // (a duplicate create, a second update). Report success with the
+    // result omitted instead; reads keep the narrowing error.
+    if (write) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              committed: true,
+              resultOmitted: true,
+              message:
+                input.operation +
+                ' on ' +
+                input.model +
+                ' was committed. Its result (' +
+                bytes +
+                ' UTF-8 bytes) exceeds the MCP result-size cap of ' +
+                shared.maxResultBytes +
+                ' bytes and was omitted. Do not retry; read the affected records with a narrower select.',
+            }),
+          },
+        ],
+      }
+    }
+    throw new McpResultSizeError(shared.maxResultBytes)
+  }
+
+  // 10. MCP response encoding
+  return { content: [{ type: 'text', text: json }] }
 }
 
 /**

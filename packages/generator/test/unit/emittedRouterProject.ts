@@ -71,45 +71,70 @@ function guardShapesStub(modelName: string): string {
     .join('')
 }
 
-export async function writeEmittedRouterProject(args: {
+async function writeMcpHarness(dir: string, args: { target: EmittedTarget }): Promise<void> {
+  await writeFile(
+    join(dir, 'mcpRuntime.ts'),
+    await readFile(join(COPY_DIR, 'mcpRuntime.ts'), 'utf8'),
+    'utf8',
+  )
+  await writeFile(
+    join(dir, 'mcp.ts'),
+    await emit(
+      generateMcpApp({
+        serverName: 'emitted-test-api',
+        serverVersion: '0.0.0',
+        importStyle: 'none' as never,
+      }),
+    ),
+    'utf8',
+  )
+  await writeFile(
+    join(dir, 'mcpMount.ts'),
+    await emit(
+      generateMcpMount({ target: args.target, importStyle: 'none' as never }),
+    ),
+    'utf8',
+  )
+}
+
+async function writeExpressRelations(
+  dir: string,
+  modelDir: string,
+  modelName: string,
+  args: { model: DMMF.Model },
+): Promise<void> {
+  await writeFile(
+    join(modelDir, `${modelName}Relations.ts`),
+    await emit(
+      generateRelationMeta({
+        model: args.model,
+        allModels: [args.model],
+        importStyle: 'none' as never,
+      }),
+    ),
+    'utf8',
+  )
+  await writeFile(
+    join(dir, 'relationModels.ts'),
+    await emit(
+      generateRelationModelsIndex({
+        modelNames: [modelName],
+        importStyle: 'none' as never,
+      }),
+    ),
+    'utf8',
+  )
+}
+
+type EmittedRouterInput = {
   target: EmittedTarget
   model: DMMF.Model
   dropGuard?: boolean
   mcp?: boolean
   guardShapes?: boolean
-}): Promise<{ routerPath: string; cleanup: () => Promise<void> }> {
-  const modelName = args.model.name
-  /**
-   * Inside the package, not the system temp directory: the copied runtime has
-   * bare imports (`yaml`, `hono`, …) that only resolve by walking up into the
-   * repository's node_modules. Gitignored as `.emitted-router-*`, and removed
-   * by each test's cleanup.
-   */
-  const dir = await mkdtemp(
-    resolve(__dirname, `../../.emitted-router-${args.target}-`),
-  )
-  for (const name of await readdir(COPY_DIR)) {
-    if (!name.endsWith('.ts')) continue
-    await copyFile(join(COPY_DIR, name), join(dir, name))
-  }
-  await copyFile(
-    join(COPY_DIR, `routeConfig.${args.target}.ts`),
-    join(dir, 'routeConfig.target.ts'),
-  )
-  await writeFile(
-    join(dir, 'queryBuilder.ts'),
-    await emit(generateQueryBuilderHelper()),
-    'utf8',
-  )
-  const guardShapesImport = args.guardShapes ? '../guardShapes' : null
-  if (guardShapesImport) {
-    await writeFile(
-      join(dir, 'guardShapes.ts'),
-      await emit(guardShapesStub(modelName)),
-      'utf8',
-    )
-  }
+}
 
+function buildModelArtifacts(args: EmittedRouterInput, guardShapesImport: string | null) {
   const shared = {
     model: args.model,
     enums: [] as DMMF.DatamodelEnum[],
@@ -158,32 +183,45 @@ export async function writeEmittedRouterProject(args: {
     importStyle: 'none' as never,
   })
 
-  if (args.mcp) {
+  return { routerText, routerPartsText, openApiPartText, handlerText, coreText, metadataText }
+}
+
+export async function writeEmittedRouterProject(args: EmittedRouterInput): Promise<{ routerPath: string; cleanup: () => Promise<void> }> {
+  const modelName = args.model.name
+  /**
+   * Inside the package, not the system temp directory: the copied runtime has
+   * bare imports (`yaml`, `hono`, …) that only resolve by walking up into the
+   * repository's node_modules. Gitignored as `.emitted-router-*`, and removed
+   * by each test's cleanup.
+   */
+  const dir = await mkdtemp(
+    resolve(__dirname, `../../.emitted-router-${args.target}-`),
+  )
+  for (const name of await readdir(COPY_DIR)) {
+    if (!name.endsWith('.ts')) continue
+    await copyFile(join(COPY_DIR, name), join(dir, name))
+  }
+  await copyFile(
+    join(COPY_DIR, `routeConfig.${args.target}.ts`),
+    join(dir, 'routeConfig.target.ts'),
+  )
+  await writeFile(
+    join(dir, 'queryBuilder.ts'),
+    await emit(generateQueryBuilderHelper()),
+    'utf8',
+  )
+  const guardShapesImport = args.guardShapes ? '../guardShapes' : null
+  if (guardShapesImport) {
     await writeFile(
-      join(dir, 'mcpRuntime.ts'),
-      await readFile(join(COPY_DIR, 'mcpRuntime.ts'), 'utf8'),
-      'utf8',
-    )
-    await writeFile(
-      join(dir, 'mcp.ts'),
-      await emit(
-        generateMcpApp({
-          serverName: 'emitted-test-api',
-          serverVersion: '0.0.0',
-          importStyle: 'none' as never,
-        }),
-      ),
-      'utf8',
-    )
-    await writeFile(
-      join(dir, 'mcpMount.ts'),
-      await emit(
-        generateMcpMount({ target: args.target, importStyle: 'none' as never }),
-      ),
+      join(dir, 'guardShapes.ts'),
+      await emit(guardShapesStub(modelName)),
       'utf8',
     )
   }
 
+  const { routerText, routerPartsText, openApiPartText, handlerText, coreText, metadataText } = buildModelArtifacts(args, guardShapesImport)
+
+  if (args.mcp) await writeMcpHarness(dir, args)
   const modelDir = join(dir, modelName)
   await mkdir(modelDir, { recursive: true })
   const routerPath = join(modelDir, `${modelName}Router.ts`)
@@ -231,29 +269,7 @@ export async function writeEmittedRouterProject(args: {
     await emit(metadataText),
     'utf8',
   )
-  if (args.target === 'express') {
-    await writeFile(
-      join(modelDir, `${modelName}Relations.ts`),
-      await emit(
-        generateRelationMeta({
-          model: args.model,
-          allModels: [args.model],
-          importStyle: 'none' as never,
-        }),
-      ),
-      'utf8',
-    )
-    await writeFile(
-      join(dir, 'relationModels.ts'),
-      await emit(
-        generateRelationModelsIndex({
-          modelNames: [modelName],
-          importStyle: 'none' as never,
-        }),
-      ),
-      'utf8',
-    )
-  }
+  if (args.target === 'express') await writeExpressRelations(dir, modelDir, modelName, args)
   return {
     routerPath,
     cleanup: () => rm(dir, { recursive: true, force: true }),

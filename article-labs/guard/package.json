@@ -24,7 +24,6 @@
     "deepmerge-ts": "8.0.2"
   },
   "devDependencies": {
-    "@prisma/internals": "6.19.3",
     "tsx": "4.23.8"
   }
 }

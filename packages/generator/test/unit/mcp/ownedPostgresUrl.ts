@@ -3,8 +3,8 @@
  * they never pick a database themselves: the caller names one it owns.
  * Only an explicit, non-shared loopback port is accepted.
  */
-export const SHARED_POOL_PORT = '55433'
-export const DEFAULT_POSTGRES_PORT = '5432'
+const SHARED_POOL_PORT = '55433'
+const DEFAULT_POSTGRES_PORT = '5432'
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 

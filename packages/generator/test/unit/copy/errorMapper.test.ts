@@ -96,6 +96,18 @@ describe('mapError', () => {
     expect(mapError({ name, message })).toMatchObject({ status, message })
   })
 
+  it.each(['constructor', '__proto__', 'toString'])(
+    'does not treat inherited map key %s as a Prisma code',
+    (code) => {
+      process.env.NODE_ENV = 'test'
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      expect(mapError({ code, name: 'PrismaClientValidationError', message: 'invalid' })).toMatchObject({
+        status: 400,
+        message: 'invalid',
+      })
+    },
+  )
+
   it('hides unhandled errors in production', () => {
     process.env.NODE_ENV = 'production'
     vi.spyOn(console, 'error').mockImplementation(() => {})

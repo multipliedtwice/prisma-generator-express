@@ -43,21 +43,30 @@ function transitiveRelations(
     for (const name of frontier) {
       const m = byName.get(name)
       if (!m) continue
-      for (const field of m.fields) {
-        if (
-          field.kind === 'object' &&
-          byName.has(field.type) &&
-          !involved.has(field.type)
-        ) {
-          involved.add(field.type)
-          next.push(field.type)
-        }
-      }
+      collectRelations(m, byName, involved, next)
     }
     if (next.length === 0) break
     frontier = next
   }
   return [...involved].filter((n) => n !== model.name)
+}
+
+function collectRelations(
+  model: DMMF.Model,
+  byName: Map<string, DMMF.Model>,
+  involved: Set<string>,
+  next: string[],
+): void {
+  for (const field of model.fields) {
+    if (
+      field.kind === 'object' &&
+      byName.has(field.type) &&
+      !involved.has(field.type)
+    ) {
+      involved.add(field.type)
+      next.push(field.type)
+    }
+  }
 }
 
 /**

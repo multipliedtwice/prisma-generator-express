@@ -6,7 +6,6 @@ import {
   sendSSEError,
   sendSSEProgress,
   runSingleResultSSE,
-  emitTerminalSSEError,
   safeSendError,
   withSSE,
 } from './sse'
@@ -23,6 +22,7 @@ import {
   type GuardedAutoIncludeStage,
 } from './autoIncludePlannerGuarded'
 import type { ModelRelationMap } from './autoIncludePlanner'
+import { createClientGoneChecker, buildPublicForStage, startAutoIncludeRoot, handleAutoIncludeFallback, prepareAutoIncludeRoot } from './autoIncludeShared'
 import type { AutoIncludeProgressiveVariantConfig } from './routeConfig'
 
 const STAGE_CONCURRENCY = 4
@@ -90,60 +90,9 @@ function guarded(
   return d.guard(shape, caller) as GuardedDelegate
 }
 
-function createClientGoneChecker(
-  res: Response,
-  signal?: AbortSignal,
-): () => boolean {
-  return () => signal?.aborted === true || res.writableEnded || res.destroyed
-}
-
-function stripInternalAtScope(
-  target: Record<string, unknown>,
-  internalPaths: string[],
-  scopePath: string,
-): void {
-  const prefix = scopePath === '' ? '' : scopePath + '.'
-  for (const fullPath of internalPaths) {
-    if (!fullPath.startsWith(prefix)) continue
-    const relative = fullPath.slice(prefix.length)
-    if (relative === '' || relative.includes('.')) continue
-    delete target[relative]
-  }
-}
-
-function buildPublicForStage(
-  result: unknown,
-  internalFieldPaths: string[],
-  scopePath: string,
-): unknown {
-  const process = (item: unknown): unknown => {
-    if (!isPlainObject(item)) return item
-    const copy: Record<string, unknown> = { ...item }
-    stripInternalAtScope(copy, internalFieldPaths, scopePath)
-    return copy
-  }
-  if (Array.isArray(result)) return result.map(process)
-  return process(result)
-}
-
 function hasClientProjection(body: unknown): boolean {
   if (!isPlainObject(body)) return false
   return 'select' in body || 'include' in body || 'omit' in body
-}
-
-function handleGuardedFallback(
-  options: RunGuardedAutoIncludeOptions,
-  message: string,
-): Promise<void> {
-  if (options.variantConfig.fallback === 'error') {
-    emitTerminalSSEError(options.res, message)
-    return Promise.resolve()
-  }
-  return runSingleResultSSE({
-    req: options.req,
-    res: options.res,
-    coreQueryFn: options.coreQueryFn,
-  })
 }
 
 async function runRootQuery(
@@ -247,20 +196,8 @@ async function runGuardedAutoIncludeSingle(
       return
     }
 
-    const internal: Record<string, unknown> = { ...rootResult }
-    const publicRoot: Record<string, unknown> = { ...rootResult }
-    stripInternalAtScope(publicRoot, plan.internalFieldPaths, '')
-
-    const publicState: Record<string, unknown> = { ...publicRoot }
-    for (const [k, v] of Object.entries(publicRoot)) {
-      if (isClientGone()) return
-      const ok = sendSSEField(res, k, v)
-      if (!ok) return
-    }
-
-    if (isClientGone()) return
-    const okStart = sendSSEProgress(res, 'root', 0, plan.stages.length)
-    if (!okStart) return
+    const { internal, publicRoot, publicState } = prepareAutoIncludeRoot(rootResult, plan)
+    if (!startAutoIncludeRoot(res, publicRoot, isClientGone, plan)) return
 
     let completed = 0
     let stageErrorMessage: string | null = null
@@ -270,7 +207,7 @@ async function runGuardedAutoIncludeSingle(
       res.writableEnded ||
       res.destroyed
 
-    await mapLimited(plan.stages, STAGE_CONCURRENCY, async (stage) => {
+    async function processGuardedStage(stage: GuardedAutoIncludeStage): Promise<void> {
       if (isAborted()) return
       try {
         const stageResult = await runStage(
@@ -314,7 +251,8 @@ async function runGuardedAutoIncludeSingle(
         plan.stages.length,
       )
       if (!okProg) return
-    })
+    }
+    await mapLimited(plan.stages, STAGE_CONCURRENCY, processGuardedStage)
 
     if (isClientGone()) return
 
@@ -332,7 +270,7 @@ export async function runGuardedAutoIncludeProgressive(
   options: RunGuardedAutoIncludeOptions,
 ): Promise<void> {
   if (hasClientProjection(options.args)) {
-    return handleGuardedFallback(
+    return handleAutoIncludeFallback(
       options,
       'guarded auto-progressive fallback: client projection rejected under guarded MVP',
     )
@@ -340,7 +278,7 @@ export async function runGuardedAutoIncludeProgressive(
 
   const guardShape = options.ctx.guardShape
   if (!guardShape) {
-    return handleGuardedFallback(
+    return handleAutoIncludeFallback(
       options,
       'guarded auto-progressive fallback: guardShape missing',
     )
@@ -350,7 +288,7 @@ export async function runGuardedAutoIncludeProgressive(
   try {
     extended = await getExtendedClient(options.ctx)
   } catch (err) {
-    return handleGuardedFallback(
+    return handleAutoIncludeFallback(
       options,
       'guarded auto-progressive fallback: getExtendedClient failed: ' +
         mapError(err).message,
@@ -367,7 +305,7 @@ export async function runGuardedAutoIncludeProgressive(
     const g = guarded(rootDelegate, guardShape, options.ctx.guardCaller)
     resolved = g.resolve(options.args)
   } catch (err) {
-    return handleGuardedFallback(
+    return handleAutoIncludeFallback(
       options,
       'guarded auto-progressive fallback: resolve failed: ' +
         mapError(err).message,
@@ -382,7 +320,7 @@ export async function runGuardedAutoIncludeProgressive(
   })
 
   if (plan.unsupportedReason) {
-    return handleGuardedFallback(options, plan.unsupportedReason)
+    return handleAutoIncludeFallback(options, plan.unsupportedReason)
   }
 
   if (plan.stages.length === 0) {

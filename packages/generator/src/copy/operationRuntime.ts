@@ -172,6 +172,32 @@ export function requireBodyField(
   }
 }
 
+function transformResultArray(value: unknown[]): unknown {
+  let changed = false
+  const out: unknown[] = new Array(value.length)
+  for (let i = 0; i < value.length; i++) {
+    const t = transformResult(value[i])
+    if (t !== value[i]) changed = true
+    out[i] = t
+  }
+  return changed ? out : value
+}
+function transformResultObject(value: Record<string, unknown>): unknown {
+  let changed = false
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value)) {
+    const t = transformResult(v)
+    if (t !== v) changed = true
+    if (k === '__proto__') {
+      Object.defineProperty(out, k, {
+        value: t, enumerable: true, writable: true, configurable: true,
+      })
+    } else {
+      out[k] = t
+    }
+  }
+  return changed ? out : value
+}
 export function transformResult(value: unknown): unknown {
   if (value === null || value === undefined) return value
   if (typeof value === 'bigint') return value.toString()
@@ -181,26 +207,8 @@ export function transformResult(value: unknown): unknown {
     return Buffer.from(value).toString('base64')
   }
   if (value instanceof Date) return value
-  if (Array.isArray(value)) {
-    let changed = false
-    const out: unknown[] = new Array(value.length)
-    for (let i = 0; i < value.length; i++) {
-      const t = transformResult(value[i])
-      if (t !== value[i]) changed = true
-      out[i] = t
-    }
-    return changed ? out : value
-  }
-  if (isPlainObject(value)) {
-    let changed = false
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value)) {
-      const t = transformResult(v)
-      if (t !== v) changed = true
-      out[k] = t
-    }
-    return changed ? out : value
-  }
+  if (Array.isArray(value)) return transformResultArray(value)
+  if (isPlainObject(value)) return transformResultObject(value)
   return value
 }
 

@@ -17,35 +17,37 @@ export function isSafeKey(key: string): boolean {
   return !UNSAFE_KEYS.has(key)
 }
 
+function sanitizeArray<T>(value: T & unknown[]): T {
+  let mutated = false
+  const out: unknown[] = new Array(value.length)
+  for (let i = 0; i < value.length; i++) {
+    const sanitized = sanitizeKeys(value[i])
+    if (sanitized !== value[i]) mutated = true
+    out[i] = sanitized
+  }
+  return (mutated ? out : value) as T
+}
+function sanitizeObject<T>(value: T & Record<string, unknown>): T {
+  const keys = Object.keys(value)
+  let hasUnsafe = false
+  let childrenMutated = false
+  const sanitizedChildren: Record<string, unknown> = {}
+  for (const key of keys) {
+    if (!isSafeKey(key)) {
+      hasUnsafe = true
+      continue
+    }
+    const original = (value as Record<string, unknown>)[key]
+    const sanitized = sanitizeKeys(original)
+    if (sanitized !== original) childrenMutated = true
+    sanitizedChildren[key] = sanitized
+  }
+  if (!hasUnsafe && !childrenMutated) return value
+  return sanitizedChildren as T
+}
 export function sanitizeKeys<T>(value: T): T {
-  if (Array.isArray(value)) {
-    let mutated = false
-    const out: unknown[] = new Array(value.length)
-    for (let i = 0; i < value.length; i++) {
-      const sanitized = sanitizeKeys(value[i])
-      if (sanitized !== value[i]) mutated = true
-      out[i] = sanitized
-    }
-    return (mutated ? out : value) as T
-  }
-  if (isPlainObject(value)) {
-    const keys = Object.keys(value)
-    let hasUnsafe = false
-    let childrenMutated = false
-    const sanitizedChildren: Record<string, unknown> = {}
-    for (const key of keys) {
-      if (!isSafeKey(key)) {
-        hasUnsafe = true
-        continue
-      }
-      const original = (value as Record<string, unknown>)[key]
-      const sanitized = sanitizeKeys(original)
-      if (sanitized !== original) childrenMutated = true
-      sanitizedChildren[key] = sanitized
-    }
-    if (!hasUnsafe && !childrenMutated) return value
-    return sanitizedChildren as T
-  }
+  if (Array.isArray(value)) return sanitizeArray(value)
+  if (isPlainObject(value)) return sanitizeObject(value)
   return value
 }
 

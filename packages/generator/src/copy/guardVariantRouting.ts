@@ -22,6 +22,17 @@ export type GuardVariantResolution =
       matches?: readonly string[]
     }
 
+function matchesVariantSegments(patternParts: string[], callerParts: string[]): boolean {
+  for (let index = 0; index < patternParts.length; index++) {
+    if (patternParts[index].startsWith(':')) {
+      if (callerParts[index].length === 0) return false
+      continue
+    }
+    if (patternParts[index] !== callerParts[index]) return false
+  }
+  return true
+}
+
 function matchVariantPatterns(
   keys: readonly string[],
   caller: string,
@@ -35,17 +46,7 @@ function matchVariantPatterns(
     const patternParts = pattern.split('/')
     if (patternParts.length !== callerParts.length) continue
 
-    let matchesCaller = true
-
-    for (let index = 0; index < patternParts.length; index++) {
-      if (patternParts[index].startsWith(':')) continue
-      if (patternParts[index] !== callerParts[index]) {
-        matchesCaller = false
-        break
-      }
-    }
-
-    if (matchesCaller) matches.push(pattern)
+    if (matchesVariantSegments(patternParts, callerParts)) matches.push(pattern)
   }
 
   return matches

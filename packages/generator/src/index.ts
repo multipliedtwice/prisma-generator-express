@@ -1,9 +1,7 @@
 /**
  * Public, compiled configuration metadata (M8.7).
  *
- * Re-exported here because `src/copy/**` is excluded from the build, so anything
- * defined only there never reaches `dist` and cannot be imported from an
- * installed package. See src/guardOptions.ts.
+ * Re-exported here for consumers of the installed package. See src/guardOptions.ts.
  *
  * Authoritative for the seven Hono guard controls only — `GUARD_METADATA_SCOPE`
  * lists what is not described yet.
@@ -185,70 +183,104 @@ generatorHandler({
  * The full generation path, exported so tests exercise what `prisma generate`
  * runs — including the mcp/dropGuard gate — instead of re-implementing pieces.
  */
+function prepareGeneration(options: GeneratorOptions) {
+  const target = getTarget(options)
+  const writeStrategy = getWriteStrategy(options)
+  const findManyPaginatedMode = getFindManyPaginatedMode(options)
+  const dropGuard = getDropGuard(options)
+  const mcp = getMcp(options)
+  const pathCase = getPathCase(options)
+
+  assertMcpGuardCompatibility(mcp, dropGuard)
+  assertMcpGuardVersion(mcp, options.schemaPath)
+
+  const manifestDefaultAbs = path.resolve(
+    __dirname,
+    '..',
+    'generated',
+    'output',
+  )
+  const currentOutput = options.generator.output?.value
+  const isUnsetOrManifestDefault =
+    !currentOutput || path.resolve(currentOutput) === manifestDefaultAbs
+
+  if (isUnsetOrManifestDefault) {
+    const schemaDir = path.dirname(options.schemaPath)
+    const outputPath = path.join(schemaDir, 'generated', target)
+    options.generator.output = { value: outputPath, fromEnvVar: null }
+  }
+
+  const importStyle = resolveImportStyle(options)
+
+  console.log(`\n═══ Prisma Generator (${target.toUpperCase()}) ═══`)
+  if (mcp) console.log(`  MCP: enabled (reads + opt-in writes)`)
+  console.log(`  Target: ${target}`)
+  console.log(`  Output: ${options.generator.output?.value}`)
+  console.log(`  Import style: ${importStyle}`)
+  console.log(`  Write strategy: ${writeStrategy}`)
+  console.log(`  findManyPaginated mode: ${findManyPaginatedMode}`)
+  console.log(`  Path case: ${pathCase}`)
+
+  if (dropGuard) {
+    console.log('')
+    console.log('  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
+    console.log('  !!!!! GUARD IS DROPPED (generator config) !!!!!')
+    console.log('  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
+    console.log('')
+  }
+
+  if (options.dmmf.datamodel.models.length > 0) {
+    validateClientGeneratorPresent(options)
+  }
+
+  return { target, writeStrategy, findManyPaginatedMode, dropGuard, mcp, pathCase, importStyle }
+}
+
+async function writeMcpModels(
+  options: GeneratorOptions,
+  allModels: DMMF.Model[],
+  modelNames: string[],
+  generation: { importStyle: ImportStyle; writeStrategy: WriteStrategy },
+): Promise<void> {
+  const { importStyle, writeStrategy } = generation
+  // after the loop: each tool factory narrows schemas with THIS model's
+  // metadata plus the metadata of every model it relates to
+  for (const model of allModels) {
+    if (!modelNames.includes(model.name)) continue
+    await writeFileSafely({
+      content: generateModelMcp({
+        model,
+        allModels: allModels.filter((m) =>
+          modelNames.includes(m.name),
+        ) as DMMF.Model[],
+        importStyle,
+        writeStrategy,
+      }),
+      options,
+      model: model as DMMF.Model,
+      operation: 'Mcp',
+    })
+  }
+
+}
+
+function handlerForTarget(target: Target): (opts: { model: DMMF.Model; importStyle: ImportStyle }) => string {
+  return target === 'fastify'
+    ? generateFastifyHandler
+    : target === 'hono'
+      ? generateHonoHandler
+      : generateUnifiedHandler
+}
+
 export async function runGenerate(options: GeneratorOptions): Promise<void> {
   {
-    const target = getTarget(options)
-    const writeStrategy = getWriteStrategy(options)
-    const findManyPaginatedMode = getFindManyPaginatedMode(options)
-    const dropGuard = getDropGuard(options)
-    const mcp = getMcp(options)
-    const pathCase = getPathCase(options)
-
-    assertMcpGuardCompatibility(mcp, dropGuard)
-    assertMcpGuardVersion(mcp, options.schemaPath)
-
-    const manifestDefaultAbs = path.resolve(
-      __dirname,
-      '..',
-      'generated',
-      'output',
-    )
-    const currentOutput = options.generator.output?.value
-    const isUnsetOrManifestDefault =
-      !currentOutput || path.resolve(currentOutput) === manifestDefaultAbs
-
-    if (isUnsetOrManifestDefault) {
-      const schemaDir = path.dirname(options.schemaPath)
-      const outputPath = path.join(schemaDir, 'generated', target)
-      options.generator.output = { value: outputPath, fromEnvVar: null }
-    }
-
-    const importStyle = resolveImportStyle(options)
-
-    console.log(`\n═══ Prisma Generator (${target.toUpperCase()}) ═══`)
-    if (mcp) console.log(`  MCP: enabled (reads + opt-in writes)`)
-    console.log(`  Target: ${target}`)
-    console.log(`  Output: ${options.generator.output?.value}`)
-    console.log(`  Import style: ${importStyle}`)
-    console.log(`  Write strategy: ${writeStrategy}`)
-    console.log(`  findManyPaginated mode: ${findManyPaginatedMode}`)
-    console.log(`  Path case: ${pathCase}`)
-
-    if (dropGuard) {
-      console.log('')
-      console.log('  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
-      console.log('  !!!!! GUARD IS DROPPED (generator config) !!!!!')
-      console.log('  !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
-      console.log('')
-    }
-
-    if (options.dmmf.datamodel.models.length > 0) {
-      validateClientGeneratorPresent(options)
-    }
+    const { target, writeStrategy, findManyPaginatedMode, dropGuard, mcp, pathCase, importStyle } = prepareGeneration(options)
 
     await copyFiles(options, target, importStyle, mcp)
 
     const modelNames: string[] = []
     let guardArtifactsSeen = false
-    const generateHandler: (opts: {
-      model: DMMF.Model
-      importStyle: ImportStyle
-    }) => string =
-      target === 'fastify'
-        ? generateFastifyHandler
-        : target === 'hono'
-          ? generateHonoHandler
-          : generateUnifiedHandler
+    const generateHandler = handlerForTarget(target)
 
     const allModels = options.dmmf.datamodel.models as DMMF.Model[]
 
@@ -292,31 +324,10 @@ export async function runGenerate(options: GeneratorOptions): Promise<void> {
         operation: 'Handlers',
       })
 
-      const routerContent =
-        target === 'fastify'
-          ? generateFastifyRouterFunction({
-              model: model as DMMF.Model,
-              enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
-              guardShapesImport,
-              clientImport: getRelativeClientTypeImport(options, model.name),
-              importStyle,
-              writeStrategy,
-              findManyPaginatedMode,
-              dropGuard,
-              pathCase,
-            })
-          : target === 'hono'
-            ? generateHonoRouterFunction({
-                model: model as DMMF.Model,
-                enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
-                guardShapesImport,
-                clientImport: getRelativeClientTypeImport(options, model.name),
-                importStyle,
-                writeStrategy,
-                dropGuard,
-                pathCase,
-              })
-            : generateRouterFunction({
+      const writeRouterArtifacts = async (): Promise<void> => {
+        const routerContent =
+          target === 'fastify'
+            ? generateFastifyRouterFunction({
                 model: model as DMMF.Model,
                 enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
                 guardShapesImport,
@@ -327,45 +338,70 @@ export async function runGenerate(options: GeneratorOptions): Promise<void> {
                 dropGuard,
                 pathCase,
               })
+            : target === 'hono'
+              ? generateHonoRouterFunction({
+                  model: model as DMMF.Model,
+                  enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
+                  guardShapesImport,
+                  clientImport: getRelativeClientTypeImport(options, model.name),
+                  importStyle,
+                  writeStrategy,
+                  dropGuard,
+                  pathCase,
+                })
+              : generateRouterFunction({
+                  model: model as DMMF.Model,
+                  enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
+                  guardShapesImport,
+                  clientImport: getRelativeClientTypeImport(options, model.name),
+                  importStyle,
+                  writeStrategy,
+                  findManyPaginatedMode,
+                  dropGuard,
+                  pathCase,
+                })
 
-      await writeFileSafely({
-        content: routerContent,
-        options,
-        model: model as DMMF.Model,
-        operation: 'Router',
-      })
-
-      if (target === 'hono') {
         await writeFileSafely({
-          content: generateHonoRouterParts({
-            model: model as DMMF.Model,
-            enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
-            guardShapesImport,
-            clientImport: getRelativeClientTypeImport(options, model.name),
-            importStyle,
-            writeStrategy,
-            dropGuard,
-            pathCase,
-          }),
+          content: routerContent,
           options,
           model: model as DMMF.Model,
-          operation: 'RouterParts',
+          operation: 'Router',
         })
-        await writeFileSafely({
-          content: generateHonoOpenApiRoutes({
+
+        if (target === 'hono') {
+          await writeFileSafely({
+            content: generateHonoRouterParts({
+              model: model as DMMF.Model,
+              enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
+              guardShapesImport,
+              clientImport: getRelativeClientTypeImport(options, model.name),
+              importStyle,
+              writeStrategy,
+              dropGuard,
+              pathCase,
+            }),
+            options,
             model: model as DMMF.Model,
-            enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
-            guardShapesImport,
-            clientImport: getRelativeClientTypeImport(options, model.name),
-            importStyle,
-            writeStrategy,
-            pathCase,
-          }),
-          options,
-          model: model as DMMF.Model,
-          operation: 'OpenApiRoutes',
-        })
+            operation: 'RouterParts',
+          })
+          await writeFileSafely({
+            content: generateHonoOpenApiRoutes({
+              model: model as DMMF.Model,
+              enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
+              guardShapesImport,
+              clientImport: getRelativeClientTypeImport(options, model.name),
+              importStyle,
+              writeStrategy,
+              pathCase,
+            }),
+            options,
+            model: model as DMMF.Model,
+            operation: 'OpenApiRoutes',
+          })
+        }
+
       }
+      await writeRouterArtifacts()
 
       await writeFileSafely({
         content: generateScalarUIHandler({
@@ -402,26 +438,7 @@ export async function runGenerate(options: GeneratorOptions): Promise<void> {
       })
     }
 
-    if (mcp) {
-      // after the loop: each tool factory narrows schemas with THIS model's
-      // metadata plus the metadata of every model it relates to
-      for (const model of allModels) {
-        if (!modelNames.includes(model.name)) continue
-        await writeFileSafely({
-          content: generateModelMcp({
-            model,
-            allModels: allModels.filter((m) =>
-              modelNames.includes(m.name),
-            ) as DMMF.Model[],
-            importStyle,
-            writeStrategy,
-          }),
-          options,
-          model: model as DMMF.Model,
-          operation: 'Mcp',
-        })
-      }
-    }
+    if (mcp) await writeMcpModels(options, allModels, modelNames, { importStyle, writeStrategy })
 
     const pathSegments = Object.fromEntries(
       modelNames.map((n) => [n, modelPathSegment(n, pathCase)]),

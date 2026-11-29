@@ -129,25 +129,29 @@ const parseOrderByParam = (raw: unknown): OrderByDef | undefined => {
     } catch {
       throw new HttpError(400, 'invalid orderBy JSON')
     }
-    if (typeof parsed === 'string') return parsed
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const keys = Object.keys(parsed as Record<string, unknown>)
-      if (keys.length === 0) return undefined
-      const field = keys[0]
-      const dirRaw = (parsed as Record<string, unknown>)[field]
-      if (dirRaw === 'asc' || dirRaw === 'desc')
-        return { field, direction: dirRaw }
-      if (dirRaw && typeof dirRaw === 'object') {
-        const dirObj = dirRaw as { sort?: unknown; nulls?: unknown }
-        const direction = validateSort(dirObj.sort)
-        const nulls = validateNullsOrder(dirObj.nulls)
-        return { field, direction, nulls }
-      }
-      return { field }
-    }
-    throw new HttpError(400, 'invalid orderBy shape')
+    return parseOrderByJson(parsed)
   }
   return raw
+}
+
+const parseOrderByJson = (parsed: unknown): OrderByDef | undefined => {
+  if (typeof parsed === 'string') return parsed
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const keys = Object.keys(parsed as Record<string, unknown>)
+    if (keys.length === 0) return undefined
+    const field = keys[0]
+    const dirRaw = (parsed as Record<string, unknown>)[field]
+    if (dirRaw === 'asc' || dirRaw === 'desc')
+      return { field, direction: dirRaw }
+    if (dirRaw && typeof dirRaw === 'object') {
+      const dirObj = dirRaw as { sort?: unknown; nulls?: unknown }
+      const direction = validateSort(dirObj.sort)
+      const nulls = validateNullsOrder(dirObj.nulls)
+      return { field, direction, nulls }
+    }
+    return { field }
+  }
+  throw new HttpError(400, 'invalid orderBy shape')
 }
 
 const enforceAllowlist = (orderBy: OrderByDef, allowed?: string[]): void => {

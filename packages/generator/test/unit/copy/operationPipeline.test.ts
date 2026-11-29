@@ -263,6 +263,7 @@ describe('all three routers call the same stages', () => {
 
   it('the Hono before-hooks / after-hooks settle placement is preserved', () => {
     const body = routerPartsSource.slice(
+      routerPartsSource.indexOf('function createParsedRoute'),
       routerPartsSource.indexOf('export function createReadRoute'),
     )
     const hooks = body.indexOf('input.opConfig.operationBefore')

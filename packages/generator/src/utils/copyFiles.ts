@@ -12,6 +12,7 @@ const SHARED_FILES = [
   'operationSchemas.ts',
   'misc.ts',
   'routeConfig.ts',
+  'guardPolicy.ts',
   'docsRenderer.ts',
   'operationRuntime.ts',
   'operationPipeline.ts',
@@ -28,6 +29,7 @@ const SHARED_FILES = [
 ]
 
 const EXPRESS_ONLY_FILES = [
+  'autoIncludeShared.ts',
   'autoIncludePlanner.ts',
   'autoIncludePlannerGuarded.ts',
   'autoIncludeRuntime.ts',
@@ -147,32 +149,36 @@ export async function copyFiles(
     if (err) errors.push(err)
   }
 
-  if (target === 'express') {
-    for (const file of EXPRESS_ONLY_FILES) {
-      const err = copyFileSync(copyBase, outputPath, file, importStyle, {
-        required: true,
-      })
+  function copyTargetTemplates(outputPath: string): void {
+    if (target === 'express') {
+      for (const file of EXPRESS_ONLY_FILES) {
+        const err = copyFileSync(copyBase, outputPath, file, importStyle, {
+          required: true,
+        })
+        if (err) errors.push(err)
+      }
+    }
+
+    if (target === 'hono') {
+      // The phase 9 assembly boundary. Imports the Hono route-config types by
+      // their source name; emitted as routeConfig.target.ts like every target.
+      const err = copyFileSync(
+        copyBase,
+        outputPath,
+        'routerParts.ts',
+        importStyle,
+        {
+          required: true,
+          importRewrites: [
+            { from: './routeConfig.hono', to: './routeConfig.target' },
+          ],
+        },
+      )
       if (err) errors.push(err)
     }
-  }
 
-  if (target === 'hono') {
-    // The phase 9 assembly boundary. Imports the Hono route-config types by
-    // their source name; emitted as routeConfig.target.ts like every target.
-    const err = copyFileSync(
-      copyBase,
-      outputPath,
-      'routerParts.ts',
-      importStyle,
-      {
-        required: true,
-        importRewrites: [
-          { from: './routeConfig.hono', to: './routeConfig.target' },
-        ],
-      },
-    )
-    if (err) errors.push(err)
   }
+  copyTargetTemplates(outputPath)
 
   if (mcp) {
     // MCP runtime is copied ONLY for mcp=true generations: an mcp=false

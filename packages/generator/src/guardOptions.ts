@@ -1,17 +1,8 @@
 /**
  * PUBLIC, COMPILED METADATA for the Hono guard controls.
  *
- * **Why this file exists separately from `src/copy/routeConfig.ts`.**
- * `src/copy/**` is excluded from the TypeScript build (`tsconfig.json`) because
- * those files are copied verbatim into a generated project rather than compiled
- * into this package. So anything defined only there is absent from `dist` and
- * unreachable through the package entry point — which made the first version of
- * this metadata unusable by the very consumer it was written for.
- *
- * This module is compiled, exported from `src/index.ts`, and therefore importable
- * as `require('prisma-generator-express').GUARD_OPTION_METADATA` from an
- * installed package. `test/consumer/packedMetadata.test.ts` proves that by packing
- * the tarball and importing it the way a consumer would.
+ * The metadata is compiled and exported from the package. The policy values
+ * also live in a copied source module so generated projects remain standalone.
  *
  * **Scope, stated narrowly.** This is authoritative for the seven M8.7 GUARD
  * controls and nothing else. The generator has many other public settings that
@@ -20,61 +11,18 @@
  * of them are described here yet. A configuration UI cannot build a complete
  * screen from this file alone, and should not pretend otherwise.
  *
- * **Duplication is deliberate and guarded.** The runtime defaults live in
- * `src/copy/routeConfig.ts` because the generated project needs them with no
- * dependency on this package. They cannot import each other across the compile
- * boundary, so the values appear twice and
- * `test/unit/copy/guardOptionIndependence.test.ts` asserts the two agree, against
- * the resolver the router actually runs. Drift fails a test rather than shipping a
- * UI that advertises a default the code does not apply.
+ * The shared policy is also copied into generated projects, so this metadata
+ * and the generated router resolve the same defaults without a runtime package dependency.
  */
 
-export type GuardResolutionOrder = 'after-hooks' | 'before-hooks'
+import {
+  HARDENED_GUARD_PROFILE,
+  UPSTREAM_GUARD_DEFAULTS,
+  type GuardPolicy,
+} from './copy/guardPolicy'
 
-export type GuardPolicy = {
-  requireGuardShape: boolean
-  validateGuardShapes: boolean
-  requireDefaultVariantOptIn: boolean
-  enableUpdateEach: boolean
-  guardResolutionOrder: GuardResolutionOrder
-  allowE2EGuardBypass: boolean
-  validateResolvedShapes: boolean
-}
-
-/**
- * The public package's pre-1.64.2 behaviour, exactly.
- *
- * An unset option resolves to the value here. Changing one changes what every
- * consumer who configured nothing gets on upgrade, which is the failure 1.64.2
- * shipped and this table exists to prevent.
- */
-export const UPSTREAM_GUARD_DEFAULTS: Readonly<GuardPolicy> = Object.freeze({
-  requireGuardShape: false,
-  validateGuardShapes: false,
-  requireDefaultVariantOptIn: false,
-  enableUpdateEach: true,
-  guardResolutionOrder: 'after-hooks',
-  allowE2EGuardBypass: true,
-  validateResolvedShapes: false,
-})
-
-/**
- * Every control at its most restrictive — a SHORTCUT, not a mode.
- *
- * Spread it, change what you disagree with, store the result. There is
- * deliberately no `preset: 'hardened'` option anywhere in this package: a stored
- * preset NAME would let a future version silently change what an existing
- * configuration does, which is the same class of mistake as 1.64.2.
- */
-export const HARDENED_GUARD_PROFILE: Readonly<GuardPolicy> = Object.freeze({
-  requireGuardShape: true,
-  validateGuardShapes: true,
-  requireDefaultVariantOptIn: true,
-  enableUpdateEach: false,
-  guardResolutionOrder: 'before-hooks',
-  allowE2EGuardBypass: false,
-  validateResolvedShapes: true,
-})
+export { HARDENED_GUARD_PROFILE, UPSTREAM_GUARD_DEFAULTS, resolveGuardPolicy } from './copy/guardPolicy'
+export type { GuardPolicy, GuardResolutionOrder } from './copy/guardPolicy'
 
 export type GuardOptionMetadata = {
   name: keyof GuardPolicy
@@ -210,30 +158,3 @@ export const GUARD_METADATA_SCOPE = Object.freeze({
     'guard.resolveVariant / guard.variantHeader',
   ]),
 })
-
-/** Fill in the defaults. Absent means upstream, never an opinion. */
-export function resolveGuardPolicy(
-  config: Partial<GuardPolicy> | undefined,
-): GuardPolicy {
-  return {
-    requireGuardShape:
-      config?.requireGuardShape ?? UPSTREAM_GUARD_DEFAULTS.requireGuardShape,
-    validateGuardShapes:
-      config?.validateGuardShapes ??
-      UPSTREAM_GUARD_DEFAULTS.validateGuardShapes,
-    requireDefaultVariantOptIn:
-      config?.requireDefaultVariantOptIn ??
-      UPSTREAM_GUARD_DEFAULTS.requireDefaultVariantOptIn,
-    enableUpdateEach:
-      config?.enableUpdateEach ?? UPSTREAM_GUARD_DEFAULTS.enableUpdateEach,
-    guardResolutionOrder:
-      config?.guardResolutionOrder ??
-      UPSTREAM_GUARD_DEFAULTS.guardResolutionOrder,
-    allowE2EGuardBypass:
-      config?.allowE2EGuardBypass ??
-      UPSTREAM_GUARD_DEFAULTS.allowE2EGuardBypass,
-    validateResolvedShapes:
-      config?.validateResolvedShapes ??
-      UPSTREAM_GUARD_DEFAULTS.validateResolvedShapes,
-  }
-}

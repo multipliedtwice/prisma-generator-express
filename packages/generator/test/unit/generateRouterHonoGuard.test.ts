@@ -157,18 +157,20 @@ describe('a dynamic shape is resolved once, and the validated value travels on',
     // Otherwise applyDroppedGuard resolves it again, which is the same gap by
     // another route. The shared stage owns both branches; the router runtime
     // passes the execution policy, never a bare dropGuard boolean.
-    const middleware = parts.slice(
-      parts.indexOf('export function createShapeMiddleware'),
-      parts.indexOf('export function createSettleGuard'),
-    )
+    const shapeStart = parts.indexOf('\nfunction createShapeMiddleware')
+    const settleStart = parts.indexOf('\nfunction createSettleGuard')
+    expect(shapeStart).toBeGreaterThanOrEqual(0)
+    expect(settleStart).toBeGreaterThan(shapeStart)
+    const middleware = parts.slice(shapeStart, settleStart)
     expect(middleware).not.toContain('applyDroppedGuard')
   })
 
   it('builds the context resolver once and shares it with both branches', () => {
-    const middleware = parts.slice(
-      parts.indexOf('export function createShapeMiddleware'),
-      parts.indexOf('export function createSettleGuard'),
-    )
+    const shapeStart = parts.indexOf('\nfunction createShapeMiddleware')
+    const settleStart = parts.indexOf('\nfunction createSettleGuard')
+    expect(shapeStart).toBeGreaterThanOrEqual(0)
+    expect(settleStart).toBeGreaterThan(shapeStart)
+    const middleware = parts.slice(shapeStart, settleStart)
     const resolvers = [...middleware.matchAll(/memoizeContext\(/g)]
     expect(
       resolvers,
@@ -188,7 +190,10 @@ describe('a dynamic shape is resolved once, and the validated value travels on',
        * the shipped routerParts runtime; the emitted router forwards its
        * guardResolutionOrder control there.
        */
-      const body = parts.slice(parts.indexOf(factory))
+      expect(parts.slice(parts.indexOf(factory))).toContain(
+        `createParsedRoute<TCtx, TPrisma, TEnv>(input, '${name}')`,
+      )
+      const body = parts.slice(parts.indexOf('function createParsedRoute'), parts.indexOf('export function createReadRoute'))
 
       const settled = body.indexOf(
         'if (input.settleBeforeHooks) settleGuard(c)',
@@ -297,7 +302,10 @@ describe('variant resolution is settled before any operation hook runs', () => {
 
   for (const { name, factory } of handlers) {
     it(`the ${name} handler raises a variant failure before its before-hooks`, () => {
-      const body = parts.slice(parts.indexOf(factory))
+      expect(parts.slice(parts.indexOf(factory))).toContain(
+        `createParsedRoute<TCtx, TPrisma, TEnv>(input, '${name}')`,
+      )
+      const body = parts.slice(parts.indexOf('function createParsedRoute'), parts.indexOf('export function createReadRoute'))
       expect(
         parts.indexOf(factory),
         `${factory} not found — this test is checking nothing`,
@@ -338,7 +346,7 @@ describe('variant resolution is settled before any operation hook runs', () => {
   it('still runs variant hooks after resolution, which is the point of them', () => {
     // Resolution moving earlier must not have moved the per-variant hooks with
     // it: those depend on the resolved key. Ordering lives in routerParts.
-    const body = parts.slice(parts.indexOf('export function createReadRoute'))
+    const body = parts.slice(parts.indexOf('function createParsedRoute'), parts.indexOf('export function createReadRoute'))
 
     expect(
       body.indexOf("(c as unknown as HandlerContext).get('guardVariantKey')"),

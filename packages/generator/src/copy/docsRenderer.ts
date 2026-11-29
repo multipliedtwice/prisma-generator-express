@@ -399,32 +399,24 @@ function buildFullPath(basePath: string, suffix: string): string {
   return basePath ? basePath + suffix : suffix
 }
 
-export function renderDocs(
-  modelName: string,
+function docsOperationDetail(detail: OpDetail | null) {
+  return {
+    responseDesc: detail ? detail.responseDesc : '',
+    errors: detail ? detail.errors.join(', ') : '',
+    required: detail ? detail.required : [],
+    optional: detail ? detail.optional : [],
+    supportsSelect: detail ? detail.supportsSelect : false,
+    supportsInclude: detail ? detail.supportsInclude : false,
+    supportsOmit: detail ? detail.supportsOmit : false,
+  }
+}
+
+function docsOperations(
   config: DocsConfig,
-  ctx: DocsModelContext,
+  exampleBasePath: string,
+  postReadsEnabled: boolean,
   writeStrategy?: WriteStrategy,
-): string {
-  const title = config.docsTitle || modelName + ' API'
-  const generatedAt = new Date().toISOString()
-
-  const modelLower = modelName.toLowerCase()
-  const exampleBasePath = buildExampleBasePath(modelName, config)
-
-  const postReadsEnabled = !config.disablePostReads
-
-  const scalarFields = ctx.fields.filter(
-    (f) => isScalarField(f) || isEnumField(f),
-  )
-  const relationFields = ctx.fields.filter((f) => isRelationField(f))
-
-  const uniqueFields = ctx.fields.filter((f) => f.isId || f.isUnique)
-  const requiredCreateFields = scalarFields.filter(
-    (sf) => sf.isRequired && !sf.hasDefaultValue && !sf.isUpdatedAt,
-  )
-  const listRelations = relationFields.filter((f) => f.isList)
-  const singleRelations = relationFields.filter((f) => !f.isList)
-
+) {
   const getOps = OPERATION_METADATA.filter((meta) =>
     isOperationEnabled(config, meta),
   )
@@ -440,13 +432,7 @@ export function renderDocs(
           : meta.method === 'get'
             ? 'GET query params'
             : 'JSON body',
-        responseDesc: detail ? detail.responseDesc : '',
-        errors: detail ? detail.errors.join(', ') : '',
-        required: detail ? detail.required : [],
-        optional: detail ? detail.optional : [],
-        supportsSelect: detail ? detail.supportsSelect : false,
-        supportsInclude: detail ? detail.supportsInclude : false,
-        supportsOmit: detail ? detail.supportsOmit : false,
+        ...docsOperationDetail(detail),
         notes: detail ? detail.notes : '',
       }
     })
@@ -465,13 +451,7 @@ export function renderDocs(
             method: 'POST',
             path: postPath,
             transport: 'POST JSON body',
-            responseDesc: detail ? detail.responseDesc : '',
-            errors: detail ? detail.errors.join(', ') : '',
-            required: detail ? detail.required : [],
-            optional: detail ? detail.optional : [],
-            supportsSelect: detail ? detail.supportsSelect : false,
-            supportsInclude: detail ? detail.supportsInclude : false,
-            supportsOmit: detail ? detail.supportsOmit : false,
+            ...docsOperationDetail(detail),
             notes:
               'POST alternative for complex queries exceeding URL length limits. Same args as GET but in request body.',
           }
@@ -479,54 +459,34 @@ export function renderDocs(
     : []
 
   const ops = [...getOps, ...postReadOps]
+  return ops
+}
 
-  const firstUnique = uniqueFields[0]
-  const firstUniqueExample = firstUnique
-    ? exampleValue(ctx, firstUnique.name)
-    : null
-  const compoundWhere = !firstUnique ? compoundWhereExample(ctx) : null
-  const uniqueWhereExample = firstUnique
-    ? { [firstUnique.name]: firstUniqueExample }
-    : compoundWhere
-
-  const firstFilterFieldName = firstUnique
-    ? firstUnique.name
-    : (ctx.compoundId ? ctx.compoundId.fields[0] : null) ||
-      (ctx.compoundUniques.length > 0 ? ctx.compoundUniques[0].fields[0] : null)
-
-  const firstStringField = scalarFields.find((f) => f.type === 'String')
-  const firstBooleanField = scalarFields.find((f) => f.type === 'Boolean')
-
-  const whereExample: Record<string, unknown> = {}
-  const andClauses: Record<string, unknown>[] = []
-  if (firstFilterFieldName) {
-    andClauses.push({
-      [firstFilterFieldName]: {
-        equals: exampleValue(ctx, firstFilterFieldName),
-      },
-    })
+function renderFilterOperators(field: FieldMeta, kind: string): string {
+  let operators: string[]
+  switch (kind) {
+    case 'scalar': operators = scalarFilterOperators(String(field.type)); break
+    case 'enum': operators = ['equals', 'in', 'notIn', 'not']; break
+    case 'scalar-list': operators = listFilterOperators(); break
+    case 'relation-single': operators = ['is', 'isNot']; break
+    case 'relation-list': operators = ['some', 'every', 'none']; break
+    default: return '<span class="text-gray-500">n/a</span>'
   }
-  if (firstStringField) {
-    andClauses.push({
-      [firstStringField.name]: { contains: 'example', mode: 'insensitive' },
-    })
-  }
-  if (andClauses.length > 0) whereExample.AND = andClauses
-  if (firstBooleanField)
-    whereExample.OR = [{ [firstBooleanField.name]: { equals: true } }]
+  return operators.map((value) =>
+    '<span class="inline-block border border-gray-200 bg-gray-50 rounded-full py-0.5 px-2 text-[11px] mr-1.5 mb-0.5 font-mono">' +
+    escapeHtml(value) + '</span>',
+  ).join(' ')
+}
 
-  const selectExample: Record<string, unknown> = {}
-  for (const f of scalarFields.slice(0, 10)) selectExample[f.name] = true
-
-  const includeExample: Record<string, unknown> = {}
-  for (const f of relationFields.slice(0, 6)) includeExample[f.name] = true
-
-  const omitExample: Record<string, unknown> = {}
-  const omitCandidates = scalarFields.filter((f) => !f.isId && !f.isUnique)
-  for (const f of omitCandidates.slice(0, 3)) omitExample[f.name] = true
-
-  const orderByField = firstUnique ? firstUnique.name : firstFilterFieldName
-
+function readFetchExamples(input: {
+  whereExample: Record<string, unknown>
+  selectExample: Record<string, unknown>
+  includeExample: Record<string, unknown>
+  uniqueWhereExample: Record<string, unknown> | null
+  orderByField: string | null
+  exampleBasePath: string
+}) {
+  const { whereExample, selectExample, includeExample, uniqueWhereExample, orderByField, exampleBasePath } = input
   const findManyQueryArgs: Record<string, unknown> = {
     where: whereExample,
     select: selectExample,
@@ -573,6 +533,19 @@ export function renderDocs(
       'const data = await res.json()'
     : null
 
+  return { findManyFetchExample, findManyPostFetchExample, findUniqueFetchExample }
+}
+
+function writeFetchExamples(
+  ctx: DocsModelContext,
+  input: {
+    requiredCreateFields: FieldMeta[]
+    scalarFields: FieldMeta[]
+    uniqueWhereExample: Record<string, unknown> | null
+    exampleBasePath: string
+  },
+) {
+  const { requiredCreateFields, scalarFields, uniqueWhereExample, exampleBasePath } = input
   const createBodyExample: { data: Record<string, unknown> } = { data: {} }
   for (const f of requiredCreateFields.slice(0, 5)) {
     createBodyExample.data[f.name] = exampleValue(ctx, f.name)
@@ -629,6 +602,224 @@ export function renderDocs(
       '})\n' +
       'const deleted = await res.json()'
     : null
+
+  return { createFetchExample, updateFetchExample, deleteFetchExample }
+}
+
+function buildWhereExample(
+  ctx: DocsModelContext,
+  firstFilterFieldName: string | null,
+  firstStringField: FieldMeta | undefined,
+  firstBooleanField: FieldMeta | undefined,
+): Record<string, unknown> {
+  const whereExample: Record<string, unknown> = {}
+  const andClauses: Record<string, unknown>[] = []
+  if (firstFilterFieldName) {
+    andClauses.push({
+      [firstFilterFieldName]: {
+        equals: exampleValue(ctx, firstFilterFieldName),
+      },
+    })
+  }
+  if (firstStringField) {
+    andClauses.push({
+      [firstStringField.name]: { contains: 'example', mode: 'insensitive' },
+    })
+  }
+  if (andClauses.length > 0) whereExample.AND = andClauses
+  if (firstBooleanField)
+    whereExample.OR = [{ [firstBooleanField.name]: { equals: true } }]
+
+  return whereExample
+}
+
+function queryExamples(
+  ctx: DocsModelContext,
+  fields: { scalarFields: FieldMeta[]; relationFields: FieldMeta[]; uniqueFields: FieldMeta[] },
+) {
+  const { scalarFields, relationFields, uniqueFields } = fields
+  const firstUnique = uniqueFields[0]
+  const firstUniqueExample = firstUnique
+    ? exampleValue(ctx, firstUnique.name)
+    : null
+  const compoundWhere = !firstUnique ? compoundWhereExample(ctx) : null
+  const uniqueWhereExample = firstUnique
+    ? { [firstUnique.name]: firstUniqueExample }
+    : compoundWhere
+
+  const firstFilterFieldName = firstUnique
+    ? firstUnique.name
+    : (ctx.compoundId ? ctx.compoundId.fields[0] : null) ||
+      (ctx.compoundUniques.length > 0 ? ctx.compoundUniques[0].fields[0] : null)
+
+  const firstStringField = scalarFields.find((f) => f.type === 'String')
+  const firstBooleanField = scalarFields.find((f) => f.type === 'Boolean')
+
+  const whereExample = buildWhereExample(ctx, firstFilterFieldName, firstStringField, firstBooleanField)
+
+  const selectExample: Record<string, unknown> = {}
+  for (const f of scalarFields.slice(0, 10)) selectExample[f.name] = true
+
+  const includeExample: Record<string, unknown> = {}
+  for (const f of relationFields.slice(0, 6)) includeExample[f.name] = true
+
+  const omitExample: Record<string, unknown> = {}
+  const omitCandidates = scalarFields.filter((f) => !f.isId && !f.isUnique)
+  for (const f of omitCandidates.slice(0, 3)) omitExample[f.name] = true
+
+  const orderByField = firstUnique ? firstUnique.name : firstFilterFieldName
+
+  return { uniqueWhereExample, whereExample, selectExample, includeExample, omitExample, orderByField }
+}
+
+function docsExamples(
+  ctx: DocsModelContext,
+  fields: { scalarFields: FieldMeta[]; relationFields: FieldMeta[]; uniqueFields: FieldMeta[]; requiredCreateFields: FieldMeta[] },
+  exampleBasePath: string,
+) {
+  const { scalarFields, requiredCreateFields } = fields
+  const { uniqueWhereExample, whereExample, selectExample, includeExample, omitExample, orderByField } = queryExamples(ctx, fields)
+
+  const { findManyFetchExample, findManyPostFetchExample, findUniqueFetchExample } = readFetchExamples({ whereExample, selectExample, includeExample, uniqueWhereExample, orderByField, exampleBasePath })
+
+  const { createFetchExample, updateFetchExample, deleteFetchExample } = writeFetchExamples(ctx, { requiredCreateFields, scalarFields, uniqueWhereExample, exampleBasePath })
+
+  return { uniqueWhereExample, whereExample, selectExample, includeExample, omitExample, findManyFetchExample, findManyPostFetchExample, findUniqueFetchExample, createFetchExample, updateFetchExample, deleteFetchExample }
+}
+
+function writeArgumentReference(modelName: string, writeStrategy?: WriteStrategy) {
+  const argsReferenceWriteBase: Record<string, Record<string, string>> = {
+    create: {
+      data: modelName + 'CreateInput (required)',
+      select: 'Select',
+      include: 'Include',
+      omit: 'Omit',
+    },
+    createMany: {
+      data: modelName + 'CreateManyInput[] (required, scalar-only)',
+      skipDuplicates: 'boolean',
+    },
+    createManyAndReturn: {
+      data: modelName + 'CreateManyInput[] (required, scalar-only)',
+      skipDuplicates: 'boolean',
+      select: 'Select',
+      include: 'Include',
+      omit: 'Omit',
+    },
+    update: {
+      where: 'UniqueInput (required)',
+      data: modelName + 'UpdateInput (required)',
+      select: 'Select',
+      include: 'Include',
+      omit: 'Omit',
+    },
+    updateMany: {
+      where: 'WhereInput (required)',
+      data: modelName + 'UpdateManyMutationInput (required, scalar-only)',
+    },
+    updateManyAndReturn: {
+      where: 'WhereInput (required)',
+      data: modelName + 'UpdateManyMutationInput (required, scalar-only)',
+      select: 'Select',
+      include: 'Include',
+      omit: 'Omit',
+    },
+    upsert: {
+      where: 'UniqueInput (required)',
+      create: modelName + 'CreateInput (required)',
+      update: modelName + 'UpdateInput (required)',
+      select: 'Select',
+      include: 'Include',
+      omit: 'Omit',
+    },
+    delete: {
+      where: 'UniqueInput (required)',
+      select: 'Select',
+      include: 'Include',
+      omit: 'Omit',
+    },
+    deleteMany: { where: 'WhereInput (required)' },
+  }
+
+  const argsReferenceWrite: Record<string, Record<string, string>> = (() => {
+    if (writeStrategy === 'throwOnNonReturning') {
+      const { createMany, updateMany, ...rest } = argsReferenceWriteBase
+      return rest
+    }
+    if (writeStrategy === 'forceReturn') {
+      return {
+        ...argsReferenceWriteBase,
+        createMany: {
+          data: modelName + 'CreateManyInput[] (required, scalar-only)',
+          skipDuplicates: 'boolean',
+          select: 'Select',
+          include: 'Include',
+          omit: 'Omit',
+        },
+        updateMany: {
+          where: 'WhereInput (required)',
+          data: modelName + 'UpdateManyMutationInput (required, scalar-only)',
+          select: 'Select',
+          include: 'Include',
+          omit: 'Omit',
+        },
+      }
+    }
+    return argsReferenceWriteBase
+  })()
+
+  return argsReferenceWrite
+}
+
+function optionalExample(example: string | null, note: string): string {
+  return example ? codeBlock(example) : note
+}
+
+function renderWriteStrategyBanner(writeStrategy?: WriteStrategy): string {
+  const writeStrategyBanner =
+    !writeStrategy || writeStrategy === 'regular'
+      ? ''
+      : '<div class="mt-3 p-3 rounded-xl border border-amber-300 bg-amber-50 text-xs">' +
+        '<strong>writeStrategy = ' +
+        escapeHtml(writeStrategy) +
+        '.</strong> ' +
+        (writeStrategy === 'throwOnNonReturning'
+          ? 'POST /many (createMany) and PUT /many (updateMany) are disabled and respond with 501. Use the /many/return variants.'
+          : 'POST /many silently invokes createManyAndReturn; PUT /many silently invokes updateManyAndReturn. Both return arrays of records instead of { count } and accept select/include/omit.') +
+        '</div>'
+
+  return writeStrategyBanner
+}
+
+export function renderDocs(
+  modelName: string,
+  config: DocsConfig,
+  ctx: DocsModelContext,
+  writeStrategy?: WriteStrategy,
+): string {
+  const title = config.docsTitle || modelName + ' API'
+  const generatedAt = new Date().toISOString()
+
+  const modelLower = modelName.toLowerCase()
+  const exampleBasePath = buildExampleBasePath(modelName, config)
+
+  const postReadsEnabled = !config.disablePostReads
+
+  const scalarFields = ctx.fields.filter(
+    (f) => isScalarField(f) || isEnumField(f),
+  )
+  const relationFields = ctx.fields.filter((f) => isRelationField(f))
+
+  const uniqueFields = ctx.fields.filter((f) => f.isId || f.isUnique)
+  const requiredCreateFields = scalarFields.filter(
+    (sf) => sf.isRequired && !sf.hasDefaultValue && !sf.isUpdatedAt,
+  )
+  const listRelations = relationFields.filter((f) => f.isList)
+  const singleRelations = relationFields.filter((f) => !f.isList)
+
+  const ops = docsOperations(config, exampleBasePath, postReadsEnabled, writeStrategy)
+
+  const { uniqueWhereExample, whereExample, selectExample, includeExample, omitExample, findManyFetchExample, findManyPostFetchExample, findUniqueFetchExample, createFetchExample, updateFetchExample, deleteFetchExample } = docsExamples(ctx, { scalarFields, relationFields, uniqueFields, requiredCreateFields }, exampleBasePath)
 
   const guardVariantHeader = config.guard?.variantHeader || 'x-api-variant'
 
@@ -729,85 +920,7 @@ export function renderDocs(
     },
   }
 
-  const argsReferenceWriteBase: Record<string, Record<string, string>> = {
-    create: {
-      data: modelName + 'CreateInput (required)',
-      select: 'Select',
-      include: 'Include',
-      omit: 'Omit',
-    },
-    createMany: {
-      data: modelName + 'CreateManyInput[] (required, scalar-only)',
-      skipDuplicates: 'boolean',
-    },
-    createManyAndReturn: {
-      data: modelName + 'CreateManyInput[] (required, scalar-only)',
-      skipDuplicates: 'boolean',
-      select: 'Select',
-      include: 'Include',
-      omit: 'Omit',
-    },
-    update: {
-      where: 'UniqueInput (required)',
-      data: modelName + 'UpdateInput (required)',
-      select: 'Select',
-      include: 'Include',
-      omit: 'Omit',
-    },
-    updateMany: {
-      where: 'WhereInput (required)',
-      data: modelName + 'UpdateManyMutationInput (required, scalar-only)',
-    },
-    updateManyAndReturn: {
-      where: 'WhereInput (required)',
-      data: modelName + 'UpdateManyMutationInput (required, scalar-only)',
-      select: 'Select',
-      include: 'Include',
-      omit: 'Omit',
-    },
-    upsert: {
-      where: 'UniqueInput (required)',
-      create: modelName + 'CreateInput (required)',
-      update: modelName + 'UpdateInput (required)',
-      select: 'Select',
-      include: 'Include',
-      omit: 'Omit',
-    },
-    delete: {
-      where: 'UniqueInput (required)',
-      select: 'Select',
-      include: 'Include',
-      omit: 'Omit',
-    },
-    deleteMany: { where: 'WhereInput (required)' },
-  }
-
-  const argsReferenceWrite: Record<string, Record<string, string>> = (() => {
-    if (writeStrategy === 'throwOnNonReturning') {
-      const { createMany, updateMany, ...rest } = argsReferenceWriteBase
-      return rest
-    }
-    if (writeStrategy === 'forceReturn') {
-      return {
-        ...argsReferenceWriteBase,
-        createMany: {
-          data: modelName + 'CreateManyInput[] (required, scalar-only)',
-          skipDuplicates: 'boolean',
-          select: 'Select',
-          include: 'Include',
-          omit: 'Omit',
-        },
-        updateMany: {
-          where: 'WhereInput (required)',
-          data: modelName + 'UpdateManyMutationInput (required, scalar-only)',
-          select: 'Select',
-          include: 'Include',
-          omit: 'Omit',
-        },
-      }
-    }
-    return argsReferenceWriteBase
-  })()
+  const argsReferenceWrite = writeArgumentReference(modelName, writeStrategy)
 
   const batchMutationNote =
     writeStrategy === 'forceReturn'
@@ -891,17 +1004,7 @@ export function renderDocs(
       ? '<a class="' + chipClass + '" href="?ui=playground">Playground</a>'
       : '')
 
-  const writeStrategyBanner =
-    !writeStrategy || writeStrategy === 'regular'
-      ? ''
-      : '<div class="mt-3 p-3 rounded-xl border border-amber-300 bg-amber-50 text-xs">' +
-        '<strong>writeStrategy = ' +
-        escapeHtml(writeStrategy) +
-        '.</strong> ' +
-        (writeStrategy === 'throwOnNonReturning'
-          ? 'POST /many (createMany) and PUT /many (updateMany) are disabled and respond with 501. Use the /many/return variants.'
-          : 'POST /many silently invokes createManyAndReturn; PUT /many silently invokes updateManyAndReturn. Both return arrays of records instead of { count } and accept select/include/omit.') +
-        '</div>'
+  const writeStrategyBanner = renderWriteStrategyBanner(writeStrategy)
 
   const tocHtml =
     '<ol class="m-0 pl-[18px]">' +
@@ -921,53 +1024,7 @@ export function renderDocs(
     .map((f) => {
       const kind = whereFieldKind(f)
       const shape = whereFieldShape(f)
-      const filterOps =
-        kind === 'scalar'
-          ? scalarFilterOperators(String(f.type))
-              .map(
-                (x) =>
-                  '<span class="inline-block border border-gray-200 bg-gray-50 rounded-full py-0.5 px-2 text-[11px] mr-1.5 mb-0.5 font-mono">' +
-                  escapeHtml(x) +
-                  '</span>',
-              )
-              .join(' ')
-          : kind === 'enum'
-            ? ['equals', 'in', 'notIn', 'not']
-                .map(
-                  (x) =>
-                    '<span class="inline-block border border-gray-200 bg-gray-50 rounded-full py-0.5 px-2 text-[11px] mr-1.5 mb-0.5 font-mono">' +
-                    escapeHtml(x) +
-                    '</span>',
-                )
-                .join(' ')
-            : kind === 'scalar-list'
-              ? listFilterOperators()
-                  .map(
-                    (x) =>
-                      '<span class="inline-block border border-gray-200 bg-gray-50 rounded-full py-0.5 px-2 text-[11px] mr-1.5 mb-0.5 font-mono">' +
-                      escapeHtml(x) +
-                      '</span>',
-                  )
-                  .join(' ')
-              : kind === 'relation-single'
-                ? ['is', 'isNot']
-                    .map(
-                      (x) =>
-                        '<span class="inline-block border border-gray-200 bg-gray-50 rounded-full py-0.5 px-2 text-[11px] mr-1.5 mb-0.5 font-mono">' +
-                        escapeHtml(x) +
-                        '</span>',
-                    )
-                    .join(' ')
-                : kind === 'relation-list'
-                  ? ['some', 'every', 'none']
-                      .map(
-                        (x) =>
-                          '<span class="inline-block border border-gray-200 bg-gray-50 rounded-full py-0.5 px-2 text-[11px] mr-1.5 mb-0.5 font-mono">' +
-                          escapeHtml(x) +
-                          '</span>',
-                      )
-                      .join(' ')
-                  : '<span class="text-gray-500">n/a</span>'
+      const filterOps = renderFilterOperators(f, kind)
 
       const doc = f.documentation
         ? '<div class="text-gray-500 mt-1.5">' +
@@ -1442,7 +1499,7 @@ export function renderDocs(
       </div>
       <div>
         <h3 class="mt-3.5 mb-2 text-sm">11.3 GET — findUnique</h3>
-        ${findUniqueFetchExample ? codeBlock(findUniqueFetchExample) : noUniqueFieldNote}
+        ${optionalExample(findUniqueFetchExample, noUniqueFieldNote)}
       </div>
       <div>
         <h3 class="mt-3.5 mb-2 text-sm">11.4 POST — create</h3>
@@ -1450,15 +1507,15 @@ export function renderDocs(
       </div>
       <div>
         <h3 class="mt-3.5 mb-2 text-sm">11.5 PUT — update</h3>
-        ${updateFetchExample ? codeBlock(updateFetchExample) : noUniqueFieldNote}
+        ${optionalExample(updateFetchExample, noUniqueFieldNote)}
       </div>
       <div>
         <h3 class="mt-3.5 mb-2 text-sm">11.6 DELETE — delete</h3>
-        ${deleteFetchExample ? codeBlock(deleteFetchExample) : noUniqueFieldNote}
+        ${optionalExample(deleteFetchExample, noUniqueFieldNote)}
       </div>
       <div>
         <h3 class="mt-3.5 mb-2 text-sm">11.7 Guard variant header</h3>
-        ${guardFetchExample ? codeBlock(guardFetchExample) : noUniqueFieldNote}
+        ${optionalExample(guardFetchExample, noUniqueFieldNote)}
       </div>
     </div>
 

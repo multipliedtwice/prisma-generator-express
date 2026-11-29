@@ -206,16 +206,6 @@ describe('the hardened profile is a set of values, not a mode', () => {
 })
 
 describe('the runtime copy and the compiled metadata agree', () => {
-  /**
-   * They are separate files by necessity: `src/copy/**` is excluded from the
-   * build, because those files are copied into a generated project rather than
-   * compiled into this package. So the runtime defaults cannot live in the
-   * compiled module and the public metadata cannot live in the copied one — and
-   * neither can import the other.
-   *
-   * Duplication with a test is the honest arrangement. Drift fails here instead
-   * of shipping a UI that advertises a default the router does not apply.
-   */
   it('declares the same defaults on both sides', () => {
     expect(COMPILED_DEFAULTS).toEqual(UPSTREAM_GUARD_DEFAULTS)
   })

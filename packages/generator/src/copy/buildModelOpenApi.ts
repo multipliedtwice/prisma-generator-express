@@ -7,6 +7,10 @@ import type {
 import { OPERATION_BY_NAME, isOperationEnabled } from './operationDefinitions'
 import { normalizePrefix, removeTrailingSlash } from './misc'
 import { NUMERIC_SCALAR_TYPES, STRING_NUMERIC_TYPES } from './scalarTypes'
+import {
+  createGenericOperationSchemas,
+  getPostReadBodySchema,
+} from './operationSchemas'
 
 type SchemaObject = {
   type?: string | string[]
@@ -99,71 +103,7 @@ type BuildOptions = {
   pathSegment?: string
 }
 
-const WHERE_PROP: SchemaObject = {
-  type: 'object',
-  description: 'Filter conditions',
-}
-const TAKE_PROP: SchemaObject = {
-  type: 'integer',
-  description: 'Limit results',
-}
-const SKIP_PROP: SchemaObject = { type: 'integer', description: 'Skip results' }
-const CURSOR_PROP: SchemaObject = {
-  type: 'object',
-  description: 'Cursor for pagination',
-}
-const ORDERBY_PROP: SchemaObject = {
-  description: 'Sort order (object or array of objects)',
-}
-const SELECT_PROP: SchemaObject = {
-  type: 'object',
-  description: 'Select fields',
-}
-const INCLUDE_PROP: SchemaObject = {
-  type: 'object',
-  description: 'Include relations',
-}
-const OMIT_PROP: SchemaObject = {
-  type: 'object',
-  description: 'Omit fields from response',
-}
-const DISTINCT_PROP: SchemaObject = {
-  description: 'Distinct fields (string or array of strings)',
-}
-const AGG_COUNT: SchemaObject = {
-  description: 'Count aggregate (true or field selection object)',
-}
-const AGG_AVG: SchemaObject = {
-  type: 'object',
-  description: 'Average aggregate (field selection object)',
-}
-const AGG_SUM: SchemaObject = {
-  type: 'object',
-  description: 'Sum aggregate (field selection object)',
-}
-const AGG_MIN: SchemaObject = {
-  type: 'object',
-  description: 'Min aggregate (field selection object)',
-}
-const AGG_MAX: SchemaObject = {
-  type: 'object',
-  description: 'Max aggregate (field selection object)',
-}
-
-const PROJECTION_PROPS: Record<string, SchemaObject> = {
-  select: SELECT_PROP,
-  include: INCLUDE_PROP,
-  omit: OMIT_PROP,
-}
-
-const AGGREGATE_PROPS: Record<string, SchemaObject> = {
-  _count: AGG_COUNT,
-  _avg: AGG_AVG,
-  _sum: AGG_SUM,
-  _min: AGG_MIN,
-  _max: AGG_MAX,
-}
-
+const { PROJECTION_PROPS } = createGenericOperationSchemas()
 function opEnabled(config: RouteConfig, name: string): boolean {
   const meta = OPERATION_BY_NAME[name]
   return meta ? isOperationEnabled(config, meta) : false
@@ -263,7 +203,6 @@ function listScalarUpdateOperations(
   }
 }
 
-import { getPostReadBodySchema } from './operationSchemas'
 
 function applyWriteStrategy(
   spec: OpenApiSpec,
@@ -419,6 +358,117 @@ export function buildModelOpenApi(
   return spec
 }
 
+function requiredCreateFields(fields: ModelField[], relationFkFields: Set<string>): string[] {
+  return fields
+    .filter(
+      (f) =>
+        (f.kind === 'scalar' || f.kind === 'enum') &&
+        f.isRequired &&
+        !f.hasDefaultValue &&
+        !f.isUpdatedAt &&
+        !relationFkFields.has(f.name),
+    )
+    .map((f) => f.name)
+
+}
+
+function requiredCreateManyFields(fields: ModelField[]): string[] {
+  return fields
+    .filter(
+      (f) =>
+        (f.kind === 'scalar' || f.kind === 'enum') &&
+        f.isRequired &&
+        !f.hasDefaultValue &&
+        !f.isUpdatedAt,
+    )
+    .map((f) => f.name)
+
+}
+
+function aggregateNumericProperties(numericFields: ModelField[]): {
+  avgResultProps: Record<string, SchemaObject>
+  numericResultProps: Record<string, SchemaObject>
+} {
+  const avgResultProps: Record<string, SchemaObject> = {}
+  const numericResultProps: Record<string, SchemaObject> = {}
+  for (const f of numericFields) {
+    avgResultProps[f.name] = STRING_NUMERIC_TYPES.has(f.type)
+      ? {
+          oneOf: [{ type: 'string' }, { type: 'null' }],
+          description: 'Decimal serialized as string',
+        }
+      : { oneOf: [{ type: 'number' }, { type: 'null' }] }
+    numericResultProps[f.name] = STRING_NUMERIC_TYPES.has(f.type)
+      ? { oneOf: [{ type: 'string' }, { type: 'null' }] }
+      : { oneOf: [{ type: 'number' }, { type: 'null' }] }
+  }
+
+  return { avgResultProps, numericResultProps }
+}
+
+function addAggregateSchemas(spec: OpenApiSpec, modelName: string, fields: ModelField[]): void {
+  const numericFields = fields.filter(
+    (f) => f.kind === 'scalar' && NUMERIC_SCALAR_TYPES.has(f.type),
+  )
+
+  const { avgResultProps, numericResultProps } = aggregateNumericProperties(numericFields)
+  const countResultProps: Record<string, SchemaObject> = {
+    _all: { type: 'integer' },
+  }
+  for (const f of fields) {
+    if (f.kind === 'scalar' || f.kind === 'enum') {
+      countResultProps[f.name] = { type: 'integer' }
+    }
+  }
+
+  const aggregateProps: Record<string, SchemaObject | RefObject> = {
+    _count: {
+      oneOf: [
+        { type: 'integer' },
+        { type: 'object', properties: countResultProps },
+      ],
+    },
+  }
+
+  if (numericFields.length > 0) {
+    aggregateProps._avg = { type: 'object', properties: avgResultProps }
+    aggregateProps._sum = { type: 'object', properties: numericResultProps }
+    aggregateProps._min = { type: 'object', properties: numericResultProps }
+    aggregateProps._max = { type: 'object', properties: numericResultProps }
+  }
+
+  spec.components.schemas[`${modelName}AggregateResponse`] = {
+    type: 'object',
+    properties: aggregateProps,
+  }
+
+  const groupByItemProps: Record<string, SchemaObject | RefObject> = {}
+  for (const f of fields) {
+    if (f.kind === 'scalar' || f.kind === 'enum') {
+      groupByItemProps[f.name] = mapFieldToSchema(f)
+    }
+  }
+  groupByItemProps._count = {
+    oneOf: [
+      { type: 'integer' },
+      { type: 'object', properties: countResultProps },
+    ],
+  }
+  if (numericFields.length > 0) {
+    groupByItemProps._avg = { type: 'object', properties: avgResultProps }
+    groupByItemProps._sum = { type: 'object', properties: numericResultProps }
+    groupByItemProps._min = { type: 'object', properties: numericResultProps }
+    groupByItemProps._max = { type: 'object', properties: numericResultProps }
+  }
+
+  spec.components.schemas[`${modelName}GroupByItem`] = {
+    type: 'object',
+    properties: groupByItemProps,
+    description:
+      'Each item contains the field values for the fields specified in the by parameter plus any requested aggregates. Only by-fields appear as scalar properties in the response — this schema lists all possible fields for reference.',
+  }
+}
+
 function generateOperationSchemas(
   spec: OpenApiSpec,
   modelName: string,
@@ -443,26 +493,8 @@ function generateOperationSchemas(
       .flatMap((f) => f.relationFromFields!),
   )
 
-  const requiredCreateScalars = fields
-    .filter(
-      (f) =>
-        (f.kind === 'scalar' || f.kind === 'enum') &&
-        f.isRequired &&
-        !f.hasDefaultValue &&
-        !f.isUpdatedAt &&
-        !relationFkFields.has(f.name),
-    )
-    .map((f) => f.name)
-
-  const requiredCreateManyScalars = fields
-    .filter(
-      (f) =>
-        (f.kind === 'scalar' || f.kind === 'enum') &&
-        f.isRequired &&
-        !f.hasDefaultValue &&
-        !f.isUpdatedAt,
-    )
-    .map((f) => f.name)
+  const requiredCreateScalars = requiredCreateFields(fields, relationFkFields)
+  const requiredCreateManyScalars = requiredCreateManyFields(fields)
 
   const createInputSchema: SchemaObject = {
     type: 'object',
@@ -584,79 +616,7 @@ function generateOperationSchemas(
     ],
   }
 
-  const numericFields = fields.filter(
-    (f) => f.kind === 'scalar' && NUMERIC_SCALAR_TYPES.has(f.type),
-  )
-
-  const avgResultProps: Record<string, SchemaObject> = {}
-  const numericResultProps: Record<string, SchemaObject> = {}
-  for (const f of numericFields) {
-    avgResultProps[f.name] = STRING_NUMERIC_TYPES.has(f.type)
-      ? {
-          oneOf: [{ type: 'string' }, { type: 'null' }],
-          description: 'Decimal serialized as string',
-        }
-      : { oneOf: [{ type: 'number' }, { type: 'null' }] }
-    numericResultProps[f.name] = STRING_NUMERIC_TYPES.has(f.type)
-      ? { oneOf: [{ type: 'string' }, { type: 'null' }] }
-      : { oneOf: [{ type: 'number' }, { type: 'null' }] }
-  }
-
-  const countResultProps: Record<string, SchemaObject> = {
-    _all: { type: 'integer' },
-  }
-  for (const f of fields) {
-    if (f.kind === 'scalar' || f.kind === 'enum') {
-      countResultProps[f.name] = { type: 'integer' }
-    }
-  }
-
-  const aggregateProps: Record<string, SchemaObject | RefObject> = {
-    _count: {
-      oneOf: [
-        { type: 'integer' },
-        { type: 'object', properties: countResultProps },
-      ],
-    },
-  }
-
-  if (numericFields.length > 0) {
-    aggregateProps._avg = { type: 'object', properties: avgResultProps }
-    aggregateProps._sum = { type: 'object', properties: numericResultProps }
-    aggregateProps._min = { type: 'object', properties: numericResultProps }
-    aggregateProps._max = { type: 'object', properties: numericResultProps }
-  }
-
-  spec.components.schemas[`${modelName}AggregateResponse`] = {
-    type: 'object',
-    properties: aggregateProps,
-  }
-
-  const groupByItemProps: Record<string, SchemaObject | RefObject> = {}
-  for (const f of fields) {
-    if (f.kind === 'scalar' || f.kind === 'enum') {
-      groupByItemProps[f.name] = mapFieldToSchema(f)
-    }
-  }
-  groupByItemProps._count = {
-    oneOf: [
-      { type: 'integer' },
-      { type: 'object', properties: countResultProps },
-    ],
-  }
-  if (numericFields.length > 0) {
-    groupByItemProps._avg = { type: 'object', properties: avgResultProps }
-    groupByItemProps._sum = { type: 'object', properties: numericResultProps }
-    groupByItemProps._min = { type: 'object', properties: numericResultProps }
-    groupByItemProps._max = { type: 'object', properties: numericResultProps }
-  }
-
-  spec.components.schemas[`${modelName}GroupByItem`] = {
-    type: 'object',
-    properties: groupByItemProps,
-    description:
-      'Each item contains the field values for the fields specified in the by parameter plus any requested aggregates. Only by-fields appear as scalar properties in the response — this schema lists all possible fields for reference.',
-  }
+  addAggregateSchemas(spec, modelName, fields)
 }
 
 function getFindManyParams() {
@@ -701,13 +661,8 @@ function getCountParams() {
   ]
 }
 
-function getAggregateParams() {
+function aggregateFieldParams(): ParameterObject[] {
   return [
-    queryParam('where', 'Filter conditions (JSON-encoded string)'),
-    queryParam('orderBy', 'Sort order (JSON-encoded string)'),
-    queryParam('cursor', 'Cursor for pagination (JSON-encoded string)'),
-    queryParam('take', 'Limit results', { type: 'integer' }),
-    queryParam('skip', 'Skip results', { type: 'integer' }),
     queryParam(
       '_count',
       'Count aggregate (JSON-encoded: true or field selection object)',
@@ -719,6 +674,17 @@ function getAggregateParams() {
     queryParam('_sum', 'Sum aggregate (JSON-encoded field selection object)'),
     queryParam('_min', 'Min aggregate (JSON-encoded field selection object)'),
     queryParam('_max', 'Max aggregate (JSON-encoded field selection object)'),
+  ]
+}
+
+function getAggregateParams() {
+  return [
+    queryParam('where', 'Filter conditions (JSON-encoded string)'),
+    queryParam('orderBy', 'Sort order (JSON-encoded string)'),
+    queryParam('cursor', 'Cursor for pagination (JSON-encoded string)'),
+    queryParam('take', 'Limit results', { type: 'integer' }),
+    queryParam('skip', 'Skip results', { type: 'integer' }),
+    ...aggregateFieldParams(),
   ]
 }
 
@@ -738,17 +704,7 @@ function getGroupByParams() {
     queryParam('having', 'Having conditions (JSON-encoded filter object)'),
     queryParam('take', 'Limit results', { type: 'integer' }),
     queryParam('skip', 'Skip results', { type: 'integer' }),
-    queryParam(
-      '_count',
-      'Count aggregate (JSON-encoded: true or field selection object)',
-    ),
-    queryParam(
-      '_avg',
-      'Average aggregate (JSON-encoded field selection object)',
-    ),
-    queryParam('_sum', 'Sum aggregate (JSON-encoded field selection object)'),
-    queryParam('_min', 'Min aggregate (JSON-encoded field selection object)'),
-    queryParam('_max', 'Max aggregate (JSON-encoded field selection object)'),
+    ...aggregateFieldParams(),
   ]
 }
 
@@ -788,55 +744,28 @@ function addPostReadOperation(
   addPath(spec, path, 'post', op)
 }
 
-function generatePaths(
-  spec: OpenApiSpec,
-  modelName: string,
-  basePath: string,
-  config: RouteConfig,
-  fields: ModelField[],
-) {
-  const postReadsFor = (op: string): boolean => {
-    const raw: unknown = (config as Record<string, unknown>)[op]
-    const opValue =
-      raw && typeof raw === 'object'
-        ? (raw as { disablePostReads?: boolean }).disablePostReads
-        : undefined
-    return !(opValue ?? config.disablePostReads ?? false)
-  }
+type PathContext = {
+  spec: OpenApiSpec
+  modelName: string
+  basePath: string
+  config: RouteConfig
+  postReadsFor: (operation: string) => boolean
+  createInputRef: RefObject
+  updateInputRef: RefObject
+  createManyInputRef: RefObject
+  updateManyMutationRef: RefObject
+  responseRef: RefObject
+  nullableResponseSchema: SchemaObject
+  batchCountRef: RefObject
+  listRef: RefObject
+  aggregateRef: RefObject
+  groupByItemRef: RefObject
+  updateEachItemRef: RefObject
+  updateEachResponseRef: RefObject
+}
 
-  const createInputRef = {
-    $ref: `#/components/schemas/${modelName}CreateInput`,
-  }
-  const updateInputRef = {
-    $ref: `#/components/schemas/${modelName}UpdateInput`,
-  }
-  const createManyInputRef = {
-    $ref: `#/components/schemas/${modelName}CreateManyInput`,
-  }
-  const updateManyMutationRef = {
-    $ref: `#/components/schemas/${modelName}UpdateManyMutationInput`,
-  }
-  const responseRef = { $ref: `#/components/schemas/${modelName}Response` }
-  const nullableResponseSchema = {
-    oneOf: [responseRef, { type: 'null' as const }],
-  }
-  const batchCountRef = {
-    $ref: `#/components/schemas/${modelName}BatchCountResponse`,
-  }
-  const listRef = { $ref: `#/components/schemas/${modelName}ListResponse` }
-  const aggregateRef = {
-    $ref: `#/components/schemas/${modelName}AggregateResponse`,
-  }
-  const groupByItemRef = {
-    $ref: `#/components/schemas/${modelName}GroupByItem`,
-  }
-  const updateEachItemRef = {
-    $ref: `#/components/schemas/${modelName}UpdateEachItemInput`,
-  }
-  const updateEachResponseRef = {
-    $ref: `#/components/schemas/${modelName}UpdateEachResponse`,
-  }
-
+function addListPaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, postReadsFor, responseRef } = context
   if (opEnabled(config, 'findMany')) {
     const meta = OPERATION_BY_NAME['findMany']
     const op: OperationObject = {
@@ -871,6 +800,10 @@ function generatePaths(
     }
   }
 
+}
+
+function addUniquePaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, postReadsFor, responseRef, nullableResponseSchema } = context
   if (opEnabled(config, 'findUnique')) {
     const meta = OPERATION_BY_NAME['findUnique']
     const op: OperationObject = {
@@ -934,6 +867,10 @@ function generatePaths(
     }
   }
 
+}
+
+function addFirstPaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, postReadsFor, responseRef, nullableResponseSchema } = context
   if (opEnabled(config, 'findFirst')) {
     const meta = OPERATION_BY_NAME['findFirst']
     const op: OperationObject = {
@@ -996,6 +933,10 @@ function generatePaths(
     }
   }
 
+}
+
+function addPaginatedPaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, postReadsFor, listRef } = context
   if (opEnabled(config, 'findManyPaginated')) {
     const meta = OPERATION_BY_NAME['findManyPaginated']
     const op: OperationObject = {
@@ -1029,6 +970,10 @@ function generatePaths(
     }
   }
 
+}
+
+function addCreatePaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, createInputRef, createManyInputRef, responseRef, batchCountRef } = context
   if (opEnabled(config, 'create')) {
     const meta = OPERATION_BY_NAME['create']
     const op: OperationObject = {
@@ -1138,6 +1083,10 @@ function generatePaths(
     addPath(spec, opPath(basePath, 'createManyAndReturn'), 'post', op)
   }
 
+}
+
+function addUpdatePaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, createInputRef, updateInputRef, updateManyMutationRef, responseRef, batchCountRef } = context
   if (opEnabled(config, 'update')) {
     const meta = OPERATION_BY_NAME['update']
     const op: OperationObject = {
@@ -1274,6 +1223,10 @@ function generatePaths(
     addPath(spec, opPath(basePath, 'upsert'), 'patch', op)
   }
 
+}
+
+function addDeletePaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, responseRef, batchCountRef } = context
   if (opEnabled(config, 'delete')) {
     const meta = OPERATION_BY_NAME['delete']
     const op: OperationObject = {
@@ -1335,6 +1288,10 @@ function generatePaths(
     addPath(spec, opPath(basePath, 'deleteMany'), 'delete', op)
   }
 
+}
+
+function addAggregatePaths(context: PathContext): void {
+  const { spec, modelName, basePath, config, postReadsFor, aggregateRef, groupByItemRef } = context
   if (opEnabled(config, 'count')) {
     const meta = OPERATION_BY_NAME['count']
     const op: OperationObject = {
@@ -1459,6 +1416,10 @@ function generatePaths(
     }
   }
 
+}
+
+function addUpdateEachPath(context: PathContext): void {
+  const { spec, modelName, basePath, config, updateEachItemRef, updateEachResponseRef } = context
   if (opEnabled(config, 'updateEach')) {
     const meta = OPERATION_BY_NAME['updateEach']
     const op: OperationObject = {
@@ -1501,7 +1462,86 @@ function generatePaths(
     }
     addErrorResponses(op, meta.errors)
     addPath(spec, opPath(basePath, 'updateEach'), 'post', op)
+  }}
+
+function generatePaths(
+  spec: OpenApiSpec,
+  modelName: string,
+  basePath: string,
+  config: RouteConfig,
+  fields: ModelField[],
+) {
+  const postReadsFor = (op: string): boolean => {
+    const raw: unknown = (config as Record<string, unknown>)[op]
+    const opValue =
+      raw && typeof raw === 'object'
+        ? (raw as { disablePostReads?: boolean }).disablePostReads
+        : undefined
+    return !(opValue ?? config.disablePostReads ?? false)
   }
+
+  const createInputRef = {
+    $ref: `#/components/schemas/${modelName}CreateInput`,
+  }
+  const updateInputRef = {
+    $ref: `#/components/schemas/${modelName}UpdateInput`,
+  }
+  const createManyInputRef = {
+    $ref: `#/components/schemas/${modelName}CreateManyInput`,
+  }
+  const updateManyMutationRef = {
+    $ref: `#/components/schemas/${modelName}UpdateManyMutationInput`,
+  }
+  const responseRef = { $ref: `#/components/schemas/${modelName}Response` }
+  const nullableResponseSchema = {
+    oneOf: [responseRef, { type: 'null' as const }],
+  }
+  const batchCountRef = {
+    $ref: `#/components/schemas/${modelName}BatchCountResponse`,
+  }
+  const listRef = { $ref: `#/components/schemas/${modelName}ListResponse` }
+  const aggregateRef = {
+    $ref: `#/components/schemas/${modelName}AggregateResponse`,
+  }
+  const groupByItemRef = {
+    $ref: `#/components/schemas/${modelName}GroupByItem`,
+  }
+  const updateEachItemRef = {
+    $ref: `#/components/schemas/${modelName}UpdateEachItemInput`,
+  }
+  const updateEachResponseRef = {
+    $ref: `#/components/schemas/${modelName}UpdateEachResponse`,
+  }
+
+  const context: PathContext = {
+    spec,
+    modelName,
+    basePath,
+    config,
+    postReadsFor,
+    createInputRef,
+    updateInputRef,
+    createManyInputRef,
+    updateManyMutationRef,
+    responseRef,
+    nullableResponseSchema,
+    batchCountRef,
+    listRef,
+    aggregateRef,
+    groupByItemRef,
+    updateEachItemRef,
+    updateEachResponseRef,
+  }
+  addListPaths(context)
+  addUniquePaths(context)
+  addFirstPaths(context)
+  addPaginatedPaths(context)
+  addCreatePaths(context)
+  addUpdatePaths(context)
+  addDeletePaths(context)
+  addAggregatePaths(context)
+  addUpdateEachPath(context)
+
 }
 
 function addPath(
@@ -1563,28 +1603,48 @@ function wrapNullable(schema: SchemaObject | RefObject): SchemaObject {
   return { oneOf: [schema, { type: 'null' }] }
 }
 
-function mapFieldToSchema(field: ModelField): SchemaObject | RefObject {
-  let schema: SchemaObject | RefObject
-
-  switch (field.kind) {
-    case 'scalar':
-      schema = mapScalarType(field.type)
-      break
-    case 'enum':
-      schema = { $ref: `#/components/schemas/${field.type}` }
-      break
-    case 'object':
-      if (field.isList) {
-        schema = {
-          type: 'array',
-          items: { $ref: `#/components/schemas/${field.type}Response` },
-        }
-      } else {
-        schema = { $ref: `#/components/schemas/${field.type}Response` }
+function withFieldDocumentation(
+  field: ModelField,
+  schema: SchemaObject | RefObject,
+): SchemaObject | RefObject {
+  if (field.documentation) {
+    if ('$ref' in schema && !('oneOf' in schema) && !('allOf' in schema)) {
+      schema = {
+        allOf: [{ $ref: schema.$ref }],
+        description: field.documentation,
       }
-      break
+    } else if (!('$ref' in schema)) {
+      schema.description = field.documentation
+    }
+  }
+  return schema
+}
+
+function nonRelationFieldSchema(field: ModelField, kind: string): SchemaObject | RefObject {
+  switch (kind) {
+    case 'scalar':
+      return mapScalarType(field.type)
+    case 'enum':
+      return { $ref: `#/components/schemas/${field.type}` }
     default:
-      schema = { type: 'string' }
+      return { type: 'string' }
+  }
+}
+
+function mapFieldToSchema(field: ModelField): SchemaObject | RefObject {
+  const kind = field.kind
+  let schema: SchemaObject | RefObject
+  if (kind === 'object') {
+    if (field.isList) {
+      schema = {
+        type: 'array',
+        items: { $ref: `#/components/schemas/${field.type}Response` },
+      }
+    } else {
+      schema = { $ref: `#/components/schemas/${field.type}Response` }
+    }
+  } else {
+    schema = nonRelationFieldSchema(field, kind)
   }
 
   if (field.isList && field.kind !== 'object') {
@@ -1595,18 +1655,7 @@ function mapFieldToSchema(field: ModelField): SchemaObject | RefObject {
     schema = wrapNullable(schema)
   }
 
-  if (field.documentation) {
-    if ('$ref' in schema && !('oneOf' in schema) && !('allOf' in schema)) {
-      schema = {
-        allOf: [{ $ref: (schema as RefObject).$ref }],
-        description: field.documentation,
-      }
-    } else if (!('$ref' in schema)) {
-      schema.description = field.documentation
-    }
-  }
-
-  return schema
+  return withFieldDocumentation(field, schema)
 }
 
 function nestedListRelationOps(fieldType: string): SchemaObject {
@@ -1724,18 +1773,7 @@ function mapFieldToWriteSchema(
       : nestedSingleRelationOps(field.type)
   }
 
-  let baseSchema: SchemaObject | RefObject
-
-  switch (field.kind) {
-    case 'scalar':
-      baseSchema = mapScalarType(field.type)
-      break
-    case 'enum':
-      baseSchema = { $ref: `#/components/schemas/${field.type}` }
-      break
-    default:
-      baseSchema = { type: 'string' }
-  }
+  const baseSchema = nonRelationFieldSchema(field, field.kind)
 
   let schema: SchemaObject | RefObject
 
@@ -1755,18 +1793,7 @@ function mapFieldToWriteSchema(
     schema = wrapNullable(schema)
   }
 
-  if (field.documentation) {
-    if ('$ref' in schema && !('oneOf' in schema) && !('allOf' in schema)) {
-      schema = {
-        allOf: [{ $ref: (schema as RefObject).$ref }],
-        description: field.documentation,
-      }
-    } else if (!('$ref' in schema)) {
-      ;(schema as SchemaObject).description = field.documentation
-    }
-  }
-
-  return schema
+  return withFieldDocumentation(field, schema)
 }
 
 function mapScalarType(type: string): SchemaObject {

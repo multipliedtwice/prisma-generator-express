@@ -27,73 +27,97 @@ export type OperationSchemaObject = {
   additionalProperties?: boolean | OperationSchemaObject
 }
 
-const WHERE_PROP: OperationSchemaObject = {
-  type: 'object',
-  description: 'Filter conditions',
-}
-const TAKE_PROP: OperationSchemaObject = {
-  type: 'integer',
-  description: 'Limit results',
-}
-const SKIP_PROP: OperationSchemaObject = {
-  type: 'integer',
-  description: 'Skip results',
-}
-const CURSOR_PROP: OperationSchemaObject = {
-  type: 'object',
-  description: 'Cursor for pagination',
-}
-const ORDERBY_PROP: OperationSchemaObject = {
-  description: 'Sort order (object or array of objects)',
-}
-const SELECT_PROP: OperationSchemaObject = {
-  type: 'object',
-  description: 'Select fields',
-}
-const INCLUDE_PROP: OperationSchemaObject = {
-  type: 'object',
-  description: 'Include relations',
-}
-const OMIT_PROP: OperationSchemaObject = {
-  type: 'object',
-  description: 'Omit fields from response',
-}
-const DISTINCT_PROP: OperationSchemaObject = {
-  description: 'Distinct fields (string or array of strings)',
-}
-const AGG_COUNT: OperationSchemaObject = {
-  description: 'Count aggregate (true or field selection object)',
-}
-const AGG_AVG: OperationSchemaObject = {
-  type: 'object',
-  description: 'Average aggregate (field selection object)',
-}
-const AGG_SUM: OperationSchemaObject = {
-  type: 'object',
-  description: 'Sum aggregate (field selection object)',
-}
-const AGG_MIN: OperationSchemaObject = {
-  type: 'object',
-  description: 'Min aggregate (field selection object)',
-}
-const AGG_MAX: OperationSchemaObject = {
-  type: 'object',
-  description: 'Max aggregate (field selection object)',
+export function createGenericOperationSchemas() {
+  const WHERE_PROP: OperationSchemaObject = {
+    type: 'object',
+    description: 'Filter conditions',
+  }
+  const TAKE_PROP: OperationSchemaObject = {
+    type: 'integer',
+    description: 'Limit results',
+  }
+  const SKIP_PROP: OperationSchemaObject = {
+    type: 'integer',
+    description: 'Skip results',
+  }
+  const CURSOR_PROP: OperationSchemaObject = {
+    type: 'object',
+    description: 'Cursor for pagination',
+  }
+  const ORDERBY_PROP: OperationSchemaObject = {
+    description: 'Sort order (object or array of objects)',
+  }
+  const SELECT_PROP: OperationSchemaObject = {
+    type: 'object',
+    description: 'Select fields',
+  }
+  const INCLUDE_PROP: OperationSchemaObject = {
+    type: 'object',
+    description: 'Include relations',
+  }
+  const OMIT_PROP: OperationSchemaObject = {
+    type: 'object',
+    description: 'Omit fields from response',
+  }
+  const DISTINCT_PROP: OperationSchemaObject = {
+    description: 'Distinct fields (string or array of strings)',
+  }
+  const AGG_COUNT: OperationSchemaObject = {
+    description: 'Count aggregate (true or field selection object)',
+  }
+  const AGG_AVG: OperationSchemaObject = {
+    type: 'object',
+    description: 'Average aggregate (field selection object)',
+  }
+  const AGG_SUM: OperationSchemaObject = {
+    type: 'object',
+    description: 'Sum aggregate (field selection object)',
+  }
+  const AGG_MIN: OperationSchemaObject = {
+    type: 'object',
+    description: 'Min aggregate (field selection object)',
+  }
+  const AGG_MAX: OperationSchemaObject = {
+    type: 'object',
+    description: 'Max aggregate (field selection object)',
+  }
+
+  const PROJECTION_PROPS: Record<string, OperationSchemaObject> = {
+    select: SELECT_PROP,
+    include: INCLUDE_PROP,
+    omit: OMIT_PROP,
+  }
+
+  const AGGREGATE_PROPS: Record<string, OperationSchemaObject> = {
+    _count: AGG_COUNT,
+    _avg: AGG_AVG,
+    _sum: AGG_SUM,
+    _min: AGG_MIN,
+    _max: AGG_MAX,
+  }
+
+  return {
+    WHERE_PROP,
+    TAKE_PROP,
+    SKIP_PROP,
+    CURSOR_PROP,
+    ORDERBY_PROP,
+    DISTINCT_PROP,
+    PROJECTION_PROPS,
+    AGGREGATE_PROPS,
+  }
 }
 
-const PROJECTION_PROPS: Record<string, OperationSchemaObject> = {
-  select: SELECT_PROP,
-  include: INCLUDE_PROP,
-  omit: OMIT_PROP,
-}
-
-const AGGREGATE_PROPS: Record<string, OperationSchemaObject> = {
-  _count: AGG_COUNT,
-  _avg: AGG_AVG,
-  _sum: AGG_SUM,
-  _min: AGG_MIN,
-  _max: AGG_MAX,
-}
+const {
+  WHERE_PROP,
+  TAKE_PROP,
+  SKIP_PROP,
+  CURSOR_PROP,
+  ORDERBY_PROP,
+  DISTINCT_PROP,
+  PROJECTION_PROPS,
+  AGGREGATE_PROPS,
+} = createGenericOperationSchemas()
 
 /** Argument keys every read operation may accept, by operation name. */
 export const READ_OPERATION_ARG_KEYS: Record<string, readonly string[]> = {
@@ -398,36 +422,52 @@ export function allowedFilterOperators(
 }
 
 /** Filter-object surface for one field (verified guard 1.33 forms). */
-function filterOperatorsSchema(
-  meta: SchemaModelMeta,
+function listFilterOperatorsSchema(
   field: SchemaFieldMeta,
+  base: OperationSchemaObject,
+  item: OperationSchemaObject,
 ): Record<string, OperationSchemaObject> {
-  const base = scalarBaseSchema(meta, field)
-  if (field.kind !== 'scalar' && field.kind !== 'enum') return {}
-  const item = base.items ?? base
-  if (field.isList) {
-    // scalar lists: has/hasSome/hasEvery take ITEM values, isEmpty a
-    // boolean, equals an array of items; in/notIn/not/search ops are
-    // unsupported (verified runtime)
-    return {
-      equals: field.isRequired ? base : { anyOf: [base, { type: 'null' }] },
-      has: field.isRequired ? item : { anyOf: [item, { type: 'null' }] },
-      hasSome: { type: 'array', items: item },
-      hasEvery: { type: 'array', items: item },
-      isEmpty: { type: 'boolean' },
-    }
+  // scalar lists: has/hasSome/hasEvery take ITEM values, isEmpty a
+  // boolean, equals an array of items; in/notIn/not/search ops are
+  // unsupported (verified runtime)
+  return {
+    equals: field.isRequired ? base : { anyOf: [base, { type: 'null' }] },
+    has: field.isRequired ? item : { anyOf: [item, { type: 'null' }] },
+    hasSome: { type: 'array', items: item },
+    hasEvery: { type: 'array', items: item },
+    isEmpty: { type: 'boolean' },
   }
-  const coercing = ['String', 'Int', 'Float'].includes(field.type)
-  const coerced = coercing ? coercionSchema(field.type, base) : base
-  // null rides along ONLY where guard wraps nullableIfOptional: equals/not
-  // values and in/notIn ITEMS, and only on OPTIONAL fields (source-verified)
-  const nullable = (node: OperationSchemaObject): OperationSchemaObject =>
-    field.isRequired ? node : { anyOf: [node, { type: 'null' }] }
-  const operators: Record<string, OperationSchemaObject> = {
-    equals: nullable(coerced),
-    in: { type: 'array', items: nullable(coerced) },
-    notIn: { type: 'array', items: nullable(coerced) },
+}
+
+type TypedOperatorSchemas = {
+  field: SchemaFieldMeta
+  base: OperationSchemaObject
+  coerced: OperationSchemaObject
+  coercing: boolean
+  operators: Record<string, OperationSchemaObject>
+}
+
+function addJsonFilterOperators(
+  operators: Record<string, OperationSchemaObject>,
+): void {
+  operators.string_contains = { type: 'string' }
+  operators.string_starts_with = { type: 'string' }
+  operators.string_ends_with = { type: 'string' }
+  // path: a NON-EMPTY array of string segments (verified: empty arrays,
+  // mixed elements and bare strings are all guard-rejected)
+  operators.path = {
+    type: 'array',
+    items: { type: 'string' },
+    minItems: 1,
   }
+  // array_* ops accept arbitrary JSON values, not just arrays (verified)
+  operators.array_contains = { description: 'JSON value' }
+  operators.array_starts_with = { description: 'JSON value' }
+  operators.array_ends_with = { description: 'JSON value' }
+}
+
+function addTypedFilterOperators(context: TypedOperatorSchemas): void {
+  const { field, base, coerced, coercing, operators } = context
   if (coercing) {
     operators.lt = coerced
     operators.lte = coerced
@@ -440,22 +480,7 @@ function filterOperatorsSchema(
     for (const op of STRING_SEARCH_OPS) operators[op] = searchNode
     operators.search = searchNode
   }
-  if (field.type === 'Json') {
-    operators.string_contains = { type: 'string' }
-    operators.string_starts_with = { type: 'string' }
-    operators.string_ends_with = { type: 'string' }
-    // path: a NON-EMPTY array of string segments (verified: empty arrays,
-    // mixed elements and bare strings are all guard-rejected)
-    operators.path = {
-      type: 'array',
-      items: { type: 'string' },
-      minItems: 1,
-    }
-    // array_* ops accept arbitrary JSON values, not just arrays (verified)
-    operators.array_contains = { description: 'JSON value' }
-    operators.array_starts_with = { description: 'JSON value' }
-    operators.array_ends_with = { description: 'JSON value' }
-  }
+  if (field.type === 'Json') addJsonFilterOperators(operators)
   if (
     !coercing &&
     field.kind === 'scalar' &&
@@ -466,6 +491,28 @@ function filterOperatorsSchema(
     operators.gt = base
     operators.gte = base
   }
+}
+
+function filterOperatorsSchema(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+): Record<string, OperationSchemaObject> {
+  const base = scalarBaseSchema(meta, field)
+  if (field.kind !== 'scalar' && field.kind !== 'enum') return {}
+  const item = base.items ?? base
+  if (field.isList) return listFilterOperatorsSchema(field, base, item)
+  const coercing = ['String', 'Int', 'Float'].includes(field.type)
+  const coerced = coercing ? coercionSchema(field.type, base) : base
+  // null rides along ONLY where guard wraps nullableIfOptional: equals/not
+  // values and in/notIn ITEMS, and only on OPTIONAL fields (source-verified)
+  const nullable = (node: OperationSchemaObject): OperationSchemaObject =>
+    field.isRequired ? node : { anyOf: [node, { type: 'null' }] }
+  const operators: Record<string, OperationSchemaObject> = {
+    equals: nullable(coerced),
+    in: { type: 'array', items: nullable(coerced) },
+    notIn: { type: 'array', items: nullable(coerced) },
+  }
+  addTypedFilterOperators({ field, base, coerced, coercing, operators })
   // `not` accepts a scalar (nullable if optional) or a nested filter
   // object over EVERY other supported operator (guard: buildNotFilterSchema);
   // the nested properties are a SHALLOW COPY so the node never references
@@ -621,6 +668,143 @@ function scanShapeClientState(
  * AND/OR/NOT appear only when the shape configures them with an object.
  * `depth` bounds relation hops so nothing runs away.
  */
+function listRelationWhereSchema(
+  relatedMeta: SchemaModelMeta | undefined,
+  nestedVal: Record<string, unknown> | undefined,
+  depth: number,
+): OperationSchemaObject | undefined {
+  // to-many: EXACTLY the operators the shape declares under
+  // some/every/none — a shape with only `some` must not advertise
+  // `every`/`none`, and vice versa
+  const relationProps: Record<string, OperationSchemaObject> = {}
+  if (nestedVal && relatedMeta && depth > 0) {
+    for (const op of ['some', 'every', 'none'] as const) {
+      const opShape = nestedVal[op]
+      if (opShape === undefined) continue
+      const inner = whereSchema(relatedMeta, opShape, depth - 1)
+      // guard accepts an empty condition only when a forced leaf
+      // participates; all-client configs demand at least one operator
+      const state = scanShapeClientState(opShape)
+      if (state.client && !state.forced) inner.minProperties = 1
+      relationProps[op] = inner
+    }
+  }
+  if (Object.keys(relationProps).length === 0) return
+  return {
+    type: 'object',
+    properties: relationProps,
+    additionalProperties: false,
+    minProperties: 1,
+  }
+}
+
+function singleRelationWhereProperties(
+  relatedMeta: SchemaModelMeta,
+  nestedCfg: Record<string, unknown>,
+  depth: number,
+): Record<string, OperationSchemaObject> {
+  const oneProps: Record<string, OperationSchemaObject> = {}
+  for (const op of ['is', 'isNot'] as const) {
+    if (nestedCfg[op] === undefined) continue
+    // `is: null` (and isNot) is a legal forced config: clients send the
+    // literal null; no nested properties are advertised
+    if (nestedCfg[op] === null) {
+      oneProps[op] = { type: 'null' }
+      continue
+    }
+    const inner = whereSchema(relatedMeta, nestedCfg[op], depth - 1)
+    const state = scanShapeClientState(nestedCfg[op])
+    if (state.client && !state.forced) inner.minProperties = 1
+    oneProps[op] = inner
+  }
+  return oneProps
+}
+
+function singleRelationWhereSchema(
+  field: SchemaFieldMeta,
+  relatedMeta: SchemaModelMeta | undefined,
+  nestedVal: Record<string, unknown> | undefined,
+  depth: number,
+): OperationSchemaObject | undefined {
+  // to-one: prisma-guard 1.33 accepts ONLY is/isNot; a direct nested
+  // where config without them is guard-internal, not client input
+  if (!relatedMeta || depth <= 0) {
+    return {
+      type: 'object',
+      description: 'Relation filter over ' + field.type,
+    }
+  }
+  const nestedCfg = nestedVal ?? {}
+  const oneProps = singleRelationWhereProperties(relatedMeta, nestedCfg, depth)
+  if (Object.keys(oneProps).length === 0) return
+  // a client-controlled to-one condition must not be sent empty;
+  // forced-only conditions are merged server-side and may be empty
+  const wrapperMin =
+    scanShapeClientState(nestedCfg).client &&
+    !scanShapeClientState(nestedCfg).forced
+      ? { minProperties: 1 }
+      : {}
+  return {
+    type: 'object',
+    properties: oneProps,
+    additionalProperties: false,
+    ...wrapperMin,
+  }
+}
+
+function relationWhereSchema(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  val: unknown,
+  depth: number,
+): OperationSchemaObject | undefined {
+  const relatedMeta = meta.modelIndex.get(field.type)
+  const nestedVal =
+    isShapeObject(val) &&
+    Object.keys(val).length > 0 &&
+    !isForcedShapeValue(val)
+      ? val
+      : undefined
+  if (field.isList) return listRelationWhereSchema(relatedMeta, nestedVal, depth)
+  return singleRelationWhereSchema(field, relatedMeta, nestedVal, depth)
+}
+
+function combinatorWhereSchema(
+  meta: SchemaModelMeta,
+  key: string,
+  val: unknown,
+  depth: number,
+): OperationSchemaObject | undefined {
+  if (depth <= 0) return
+  // guard configures combinators with a NON-EMPTY OBJECT of fields;
+  // `AND`/`OR` input is an ARRAY (minItems 1), `NOT` object or array;
+  // every MEMBER must carry a condition unless the config is fully
+  // forced (guard merges forced members and accepts `{}`)
+  if (!isShapeObject(val) || Object.keys(val).length === 0) return
+  const node = whereSchema(meta, val, depth - 1)
+  const state = scanShapeClientState(val)
+  if (state.client && !state.forced) node.minProperties = 1
+  return key === 'NOT'
+      ? {
+          anyOf: [node, { type: 'array', items: node, minItems: 1 }],
+        }
+      : { type: 'array', items: node, minItems: 1 }
+}
+
+function whereEntrySchema(
+  meta: SchemaModelMeta,
+  key: string,
+  val: unknown,
+  depth: number,
+): OperationSchemaObject | undefined {
+  if (WHERE_COMBINATORS.has(key)) return combinatorWhereSchema(meta, key, val, depth)
+  const field = meta.fields.find((f) => f.name === key)
+  if (!field) return undefined
+  if (field.kind === 'object') return relationWhereSchema(meta, field, val, depth)
+  if (field.kind !== 'scalar' && field.kind !== 'enum') return undefined
+  return scalarWhereFromShape(meta, field, val) ?? undefined
+}
+
 function whereSchema(
   meta: SchemaModelMeta,
   shapeWhere: unknown,
@@ -634,107 +818,8 @@ function whereSchema(
   const properties: Record<string, OperationSchemaObject> = {}
 
   for (const [key, val] of Object.entries(shapeWhere)) {
-    if (WHERE_COMBINATORS.has(key)) {
-      if (depth <= 0) continue
-      // guard configures combinators with a NON-EMPTY OBJECT of fields;
-      // `AND`/`OR` input is an ARRAY (minItems 1), `NOT` object or array;
-      // every MEMBER must carry a condition unless the config is fully
-      // forced (guard merges forced members and accepts `{}`)
-      if (!isShapeObject(val) || Object.keys(val).length === 0) continue
-      const node = whereSchema(meta, val, depth - 1)
-      const state = scanShapeClientState(val)
-      if (state.client && !state.forced) node.minProperties = 1
-      properties[key] =
-        key === 'NOT'
-          ? {
-              anyOf: [node, { type: 'array', items: node, minItems: 1 }],
-            }
-          : { type: 'array', items: node, minItems: 1 }
-      continue
-    }
-
-    const field = meta.fields.find((f) => f.name === key)
-    if (!field) continue
-
-    if (field.kind === 'object') {
-      const relatedMeta = meta.modelIndex.get(field.type)
-      const nestedVal =
-        isShapeObject(val) &&
-        Object.keys(val).length > 0 &&
-        !isForcedShapeValue(val)
-          ? val
-          : undefined
-      if (field.isList) {
-        // to-many: EXACTLY the operators the shape declares under
-        // some/every/none — a shape with only `some` must not advertise
-        // `every`/`none`, and vice versa
-        const relationProps: Record<string, OperationSchemaObject> = {}
-        if (nestedVal && relatedMeta && depth > 0) {
-          for (const op of ['some', 'every', 'none'] as const) {
-            const opShape = nestedVal[op]
-            if (opShape === undefined) continue
-            const inner = whereSchema(relatedMeta, opShape, depth - 1)
-            // guard accepts an empty condition only when a forced leaf
-            // participates; all-client configs demand at least one operator
-            const state = scanShapeClientState(opShape)
-            if (state.client && !state.forced) inner.minProperties = 1
-            relationProps[op] = inner
-          }
-        }
-        if (Object.keys(relationProps).length === 0) continue
-        properties[key] = {
-          type: 'object',
-          properties: relationProps,
-          additionalProperties: false,
-          minProperties: 1,
-        }
-        continue
-      }
-      // to-one: prisma-guard 1.33 accepts ONLY is/isNot; a direct nested
-      // where config without them is guard-internal, not client input
-      if (!relatedMeta || depth <= 0) {
-        properties[key] = {
-          type: 'object',
-          description: 'Relation filter over ' + field.type,
-        }
-        continue
-      }
-      const oneProps: Record<string, OperationSchemaObject> = {}
-      const nestedCfg = nestedVal ?? {}
-      for (const op of ['is', 'isNot'] as const) {
-        if (nestedCfg[op] === undefined) continue
-        // `is: null` (and isNot) is a legal forced config: clients send the
-        // literal null; no nested properties are advertised
-        if (nestedCfg[op] === null) {
-          oneProps[op] = { type: 'null' }
-          continue
-        }
-        const inner = whereSchema(relatedMeta, nestedCfg[op], depth - 1)
-        const state = scanShapeClientState(nestedCfg[op])
-        if (state.client && !state.forced) inner.minProperties = 1
-        oneProps[op] = inner
-      }
-      if (Object.keys(oneProps).length === 0) continue
-      // a client-controlled to-one condition must not be sent empty;
-      // forced-only conditions are merged server-side and may be empty
-      const wrapperMin =
-        scanShapeClientState(nestedCfg).client &&
-        !scanShapeClientState(nestedCfg).forced
-          ? { minProperties: 1 }
-          : {}
-      properties[key] = {
-        type: 'object',
-        properties: oneProps,
-        additionalProperties: false,
-        ...wrapperMin,
-      }
-      continue
-    }
-
-    if (field.kind !== 'scalar' && field.kind !== 'enum') continue
-    const narrowed = scalarWhereFromShape(meta, field, val)
-    if (narrowed === null) continue
-    properties[key] = narrowed
+    const node = whereEntrySchema(meta, key, val, depth)
+    if (node) properties[key] = node
   }
 
   return {
@@ -751,6 +836,46 @@ function whereSchema(
  * `equals: true`. Bare-`true` and literal configs are guard-invalid or
  * server-owned — nothing is advertised.
  */
+function collectClientFilterOperators(
+  cfg: Record<string, unknown>,
+  allowed: Set<string>,
+  table: Record<string, OperationSchemaObject>,
+): { operators: Record<string, OperationSchemaObject>; hasEqualsTrue: boolean } {
+  const operators: Record<string, OperationSchemaObject> = {}
+  let hasEqualsTrue = false
+  for (const [op, opVal] of Object.entries(cfg)) {
+    if (op === 'mode') continue // handled below from the configured value
+    if (opVal !== true) continue // forced value — server-owned
+    if (!allowed.has(op)) continue
+    if (op === 'equals') hasEqualsTrue = true
+    // the shared table already carries coercion, nullability and the
+    // nested-`not` union exactly as guard builds them
+    operators[op] = table[op]
+  }
+  return { operators, hasEqualsTrue }
+}
+
+function scalarWhereNode(
+  base: OperationSchemaObject,
+  table: Record<string, OperationSchemaObject>,
+  operators: Record<string, OperationSchemaObject>,
+  hasEqualsTrue: boolean,
+): OperationSchemaObject {
+  const node: OperationSchemaObject = {
+    type: 'object',
+    properties: operators,
+    additionalProperties: false,
+    minProperties: 1,
+  }
+  // the bare-value shortcut exists only alongside client-controlled
+  // `equals: true`; it shares the operator's coercion and optional-null
+  // surface (guard: nullableIfOptional(coerced))
+  if (!hasEqualsTrue) return node
+  return {
+    anyOf: [table.equals ?? base, node],
+  }
+}
+
 function scalarWhereFromShape(
   meta: SchemaModelMeta,
   field: SchemaFieldMeta,
@@ -766,17 +891,7 @@ function scalarWhereFromShape(
 
   const allowed = new Set(allowedFilterOperators(field))
   const table = filterOperatorsSchema(meta, field)
-  const operators: Record<string, OperationSchemaObject> = {}
-  let hasEqualsTrue = false
-  for (const [op, opVal] of Object.entries(cfg)) {
-    if (op === 'mode') continue // handled below from the configured value
-    if (opVal !== true) continue // forced value — server-owned
-    if (!allowed.has(op)) continue
-    if (op === 'equals') hasEqualsTrue = true
-    // the shared table already carries coercion, nullability and the
-    // nested-`not` union exactly as guard builds them
-    operators[op] = table[op]
-  }
+  const { operators, hasEqualsTrue } = collectClientFilterOperators(cfg, allowed, table)
   if (Object.keys(operators).length === 0) return null // fully forced key
 
   // `mode` is a String-only sibling — never on enums or other scalars
@@ -786,19 +901,7 @@ function scalarWhereFromShape(
   const mode = configuredModeSchema(cfg.mode, hasStringOp)
   if (mode) operators.mode = mode
 
-  const node: OperationSchemaObject = {
-    type: 'object',
-    properties: operators,
-    additionalProperties: false,
-    minProperties: 1,
-  }
-  // the bare-value shortcut exists only alongside client-controlled
-  // `equals: true`; it shares the operator's coercion and optional-null
-  // surface (guard: nullableIfOptional(coerced))
-  if (!hasEqualsTrue) return node
-  return {
-    anyOf: [table.equals ?? base, node],
-  }
+  return scalarWhereNode(base, table, operators, hasEqualsTrue)
 }
 
 function whereAllFields(
@@ -855,6 +958,48 @@ function isSortableField(field: SchemaFieldMeta): boolean {
   return field.kind === 'scalar' && !field.isList && field.type !== 'Json'
 }
 
+function orderByRelationShape(
+  field: SchemaFieldMeta,
+  shapeVal: unknown,
+): Record<string, unknown> | undefined {
+  return isShapeObject(shapeVal)
+    ? isShapeObject(shapeVal[field.name])
+      ? (shapeVal[field.name] as Record<string, unknown>)
+      : undefined
+    : undefined
+}
+
+function relationOrderBySchema(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  shapeVal: unknown,
+  depth: number,
+): OperationSchemaObject | undefined {
+  // to-many relations order ONLY by `_count` (guard: "To-many relation
+  // orderBy only supports _count"); to-one relations order by fields
+  if (field.isList) {
+    const nestedShape = orderByRelationShape(field, shapeVal)
+    if (nestedShape?._count !== true) return
+    return {
+      type: 'object',
+      properties: { _count: { type: 'string', enum: ['asc', 'desc'] } },
+      additionalProperties: false,
+      required: ['_count'],
+    }
+  }
+  const relatedMeta = meta.modelIndex.get(field.type)
+  if (!relatedMeta) return
+  const nestedShape = orderByRelationShape(field, shapeVal)
+  const nestedSingle = orderBySchema(relatedMeta, nestedShape, depth - 1)
+    .anyOf?.[0]
+  return {
+    type: 'object',
+    properties: { ...nestedSingle?.properties },
+    additionalProperties: false,
+    minProperties: 1,
+  }
+}
+
 function orderBySchema(
   meta: SchemaModelMeta,
   shapeVal?: unknown,
@@ -867,38 +1012,8 @@ function orderBySchema(
   for (const field of meta.fields) {
     if (shapeKeys && !shapeKeys.has(field.name)) continue
     if (field.kind === 'object' && depth > 0) {
-      // to-many relations order ONLY by `_count` (guard: "To-many relation
-      // orderBy only supports _count"); to-one relations order by fields
-      if (field.isList) {
-        const nestedShape = isShapeObject(shapeVal)
-          ? isShapeObject(shapeVal[field.name])
-            ? (shapeVal[field.name] as Record<string, unknown>)
-            : undefined
-          : undefined
-        if (nestedShape?._count !== true) continue
-        properties[field.name] = {
-          type: 'object',
-          properties: { _count: { type: 'string', enum: ['asc', 'desc'] } },
-          additionalProperties: false,
-          required: ['_count'],
-        }
-        continue
-      }
-      const relatedMeta = meta.modelIndex.get(field.type)
-      if (!relatedMeta) continue
-      const nestedShape = isShapeObject(shapeVal)
-        ? isShapeObject(shapeVal[field.name])
-          ? (shapeVal[field.name] as Record<string, unknown>)
-          : undefined
-        : undefined
-      const nestedSingle = orderBySchema(relatedMeta, nestedShape, depth - 1)
-        .anyOf?.[0]
-      properties[field.name] = {
-        type: 'object',
-        properties: { ...nestedSingle?.properties },
-        additionalProperties: false,
-        minProperties: 1,
-      }
+      const relation = relationOrderBySchema(meta, field, shapeVal, depth)
+      if (relation) properties[field.name] = relation
       continue
     }
     if (!isSortableField(field)) continue
@@ -988,37 +1103,7 @@ export function forcedValueMatchesField(
   }
   if (field.kind !== 'scalar') return true
   if (field.isList) return Array.isArray(v)
-  switch (field.type) {
-    case 'String':
-    case 'DateTime':
-    case 'Bytes':
-      return typeof v === 'string'
-    case 'BigInt':
-      // safe-range integer or /^-?\d+$/ string (leading zeros allowed —
-      // verified: '007' is accepted)
-      return (
-        (typeof v === 'number' &&
-          Number.isInteger(v) &&
-          v >= -9007199254740991 &&
-          v <= 9007199254740991) ||
-        (typeof v === 'string' && /^-?[0-9]+$/.test(v))
-      )
-    case 'Decimal':
-      // number or decimal-pattern string (verified)
-      return (
-        typeof v === 'number' ||
-        (typeof v === 'string' &&
-          /^-?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$/.test(v))
-      )
-    case 'Int':
-      return typeof v === 'number' && Number.isInteger(v)
-    case 'Float':
-      return typeof v === 'number'
-    case 'Boolean':
-      return typeof v === 'boolean'
-    default:
-      return true // Json and unknown types accept any forced value
-  }
+  return itemValueMatches(field.type, v)
 }
 
 /**
@@ -1028,6 +1113,27 @@ export function forcedValueMatchesField(
  * operators take item values, `isEmpty` a boolean, Json path/array ops
  * arrays, and `mode` never reaches here.
  */
+function nullOperatorValueMatches(field: SchemaFieldMeta, op: string): boolean {
+  // LIST null rules first — the whole equals/has value may be null only
+  // on optional fields; a Json[] list is z.array(itemBase), NOT
+  // z.unknown, so required Json[] equals:null is rejected
+  if (field.isList) {
+    return ['equals', 'has'].includes(op) && !field.isRequired
+  }
+  if (['equals', 'not'].includes(op)) {
+    return field.type === 'Json' || !field.isRequired
+  }
+  // Json array_* operators are z.unknown() — null accepted even on
+  // required fields (verified); string_/path operators reject it
+  if (
+    field.type === 'Json' &&
+    ['array_contains', 'array_starts_with', 'array_ends_with'].includes(op)
+  ) {
+    return true
+  }
+  return false
+}
+
 export function forcedOperatorValueMatches(
   meta: SchemaModelMeta,
   field: SchemaFieldMeta,
@@ -1041,26 +1147,7 @@ export function forcedOperatorValueMatches(
   // OPTIONAL fields — every other operator rejects null outright, even on
   // optional fields (source-verified: nullableIfOptional wraps only those)
   if (v === null || v === undefined) {
-    // LIST null rules first — the whole equals/has value may be null only
-    // on optional fields; a Json[] list is z.array(itemBase), NOT
-    // z.unknown, so required Json[] equals:null is rejected
-    if (field.isList) {
-      return (op === 'equals' || op === 'has') && !field.isRequired
-    }
-    if (op === 'equals' || op === 'not') {
-      return field.type === 'Json' || !field.isRequired
-    }
-    // Json array_* operators are z.unknown() — null accepted even on
-    // required fields (verified); string_/path operators reject it
-    if (
-      field.type === 'Json' &&
-      (op === 'array_contains' ||
-        op === 'array_starts_with' ||
-        op === 'array_ends_with')
-    ) {
-      return true
-    }
-    return false
+    return nullOperatorValueMatches(field, op)
   }
   // nested `not`: a filter object over supported operators (excluding
   // `not` and `mode`) with plain coerced values — guard validates the
@@ -1069,6 +1156,21 @@ export function forcedOperatorValueMatches(
     return nestedNotValueMatches(meta, field, v)
   }
   return plainOperatorValueMatches(meta, field, op, v)
+}
+
+function nestedNotEntryMatches(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  allowed: readonly string[],
+  op: string,
+  value: unknown,
+): boolean {
+  if (!allowed.includes(op)) return false
+  if (isShapeObject(value) || isForcedShapeValue(value)) return false
+  if (value === null) {
+    return op === 'equals' && (field.type === 'Json' || !field.isRequired)
+  }
+  return plainOperatorValueMatches(meta, field, op, value)
 }
 
 function nestedNotValueMatches(
@@ -1082,18 +1184,7 @@ function nestedNotValueMatches(
     (op) => op !== 'not' && op !== 'mode',
   )
   for (const [nop, nval] of entries) {
-    if (!allowed.includes(nop)) return false
-    if (isShapeObject(nval) || isForcedShapeValue(nval)) return false
-    if (nval === null) {
-      // nested `equals` alone accepts null on optional fields (verified);
-      // nested search/ordered operators reject it — keep validating the
-      // remaining entries either way
-      if (!(nop === 'equals' && (field.type === 'Json' || !field.isRequired))) {
-        return false
-      }
-      continue
-    }
-    if (!plainOperatorValueMatches(meta, field, nop, nval)) return false
+    if (!nestedNotEntryMatches(meta, field, allowed, nop, nval)) return false
   }
   return true
 }
@@ -1103,24 +1194,122 @@ function nestedNotValueMatches(
  * numbers, Int accepts /^-?\d+$/ strings, Float accepts numeric strings;
  * every other type keeps its base form.
  */
+function coercedIntegerMatches(x: unknown): boolean {
+  return (
+    (typeof x === 'number' && Number.isInteger(x)) ||
+    (typeof x === 'string' && /^-?\d+$/.test(x))
+  )
+}
+
+function coercedFloatMatches(x: unknown): boolean {
+  return (
+    typeof x === 'number' ||
+    (typeof x === 'string' &&
+      /^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(x))
+  )
+}
+
 function coercedScalarMatches(field: SchemaFieldMeta, x: unknown): boolean {
   switch (field.type) {
     case 'String':
       return typeof x === 'string' || typeof x === 'number'
     case 'Int':
-      return (
-        (typeof x === 'number' && Number.isInteger(x)) ||
-        (typeof x === 'string' && /^-?\d+$/.test(x))
-      )
+      return coercedIntegerMatches(x)
     case 'Float':
-      return (
-        typeof x === 'number' ||
-        (typeof x === 'string' &&
-          /^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(x))
-      )
+      return coercedFloatMatches(x)
     default:
       return true
   }
+}
+
+function listOperatorValueMatches(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  op: string,
+  x: unknown,
+): boolean {
+  const itemOk = (e: unknown): boolean =>
+    field.kind === 'enum'
+      ? enumMember(meta, field, e)
+      : itemValueMatches(field.type, e)
+  switch (op) {
+    case 'equals':
+      return Array.isArray(x) && x.every(itemOk)
+    case 'has':
+      return x === null ? !field.isRequired : itemOk(x)
+    case 'hasSome':
+    case 'hasEvery':
+      return Array.isArray(x) && x.every(itemOk)
+    case 'isEmpty':
+      return typeof x === 'boolean'
+    default:
+      return false
+  }
+}
+
+function enumOperatorValueMatches(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  op: string,
+  x: unknown,
+): boolean {
+  if (op === 'in' || op === 'notIn') {
+    // items are nullableIfOptional(enum) — null rides along only on
+    // optional fields (verified)
+    return (
+      Array.isArray(x) &&
+      x.every((e) =>
+        e === null ? !field.isRequired : enumMember(meta, field, e),
+      )
+    )
+  }
+  return enumMember(meta, field, x)
+}
+
+function scalarMembershipMatches(
+  field: SchemaFieldMeta,
+  value: unknown,
+  coercing: boolean,
+): boolean {
+  if (!Array.isArray(value)) return false
+  return value.every((item) => {
+    if (item === null) return !field.isRequired
+    if (isShapeObject(item) || isForcedShapeValue(item)) return false
+    if (coercing) return coercedScalarMatches(field, item)
+    return itemValueMatches(field.type, item)
+  })
+}
+
+function jsonOperatorValueMatches(
+  field: SchemaFieldMeta,
+  op: string,
+  value: unknown,
+): boolean {
+  if (['string_contains', 'string_starts_with', 'string_ends_with'].includes(op)) {
+    return field.type === 'Json' && typeof value === 'string'
+  }
+  if (op === 'path') {
+    return (
+      field.type === 'Json' &&
+      Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((segment) => typeof segment === 'string')
+    )
+  }
+  if (['array_contains', 'array_starts_with', 'array_ends_with'].includes(op)) {
+    return field.type === 'Json'
+  }
+  return true
+}
+
+function orderedScalarValueMatches(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  value: unknown,
+  coercing: boolean,
+): boolean {
+  if (coercing) return coercedScalarMatches(field, value)
+  return forcedValueMatchesField(meta, field, value)
 }
 
 function plainOperatorValueMatches(
@@ -1134,88 +1323,22 @@ function plainOperatorValueMatches(
   // items are the PLAIN item types — no coercion, and NEVER null items
   // (guard: z.array(itemBase) without nullableIfOptional on items; only
   // the WHOLE value may be null on optional fields)
-  if (field.isList) {
-    const itemOk = (e: unknown): boolean =>
-      field.kind === 'enum'
-        ? enumMember(meta, field, e)
-        : itemValueMatches(field.type, e)
-    switch (op) {
-      case 'equals':
-        return Array.isArray(x) && x.every(itemOk)
-      case 'has':
-        return x === null ? !field.isRequired : itemOk(x)
-      case 'hasSome':
-      case 'hasEvery':
-        return Array.isArray(x) && x.every(itemOk)
-      case 'isEmpty':
-        return typeof x === 'boolean'
-      default:
-        return false
-    }
-  }
-  if (field.kind === 'enum') {
-    if (op === 'in' || op === 'notIn') {
-      // items are nullableIfOptional(enum) — null rides along only on
-      // optional fields (verified)
-      return (
-        Array.isArray(x) &&
-        x.every((e) =>
-          e === null ? !field.isRequired : enumMember(meta, field, e),
-        )
-      )
-    }
-    return enumMember(meta, field, x)
-  }
+  if (field.isList) return listOperatorValueMatches(meta, field, op, x)
+  if (field.kind === 'enum') return enumOperatorValueMatches(meta, field, op, x)
   if (field.kind !== 'scalar') return true
   const coercing = ['String', 'Int', 'Float'].includes(field.type)
-  switch (op) {
-    case 'equals':
-    case 'not':
-    case 'lt':
-    case 'lte':
-    case 'gt':
-    case 'gte':
-      // coerced types accept their coerced forms (verified: Int "2")
-      if (coercing) return coercedScalarMatches(field, x)
-      return forcedValueMatchesField(meta, field, x)
-    case 'in':
-    case 'notIn': {
-      if (!Array.isArray(x)) return false
-      const itemOk = (e: unknown): boolean => {
-        if (e === null) return !field.isRequired
-        if (isShapeObject(e) || isForcedShapeValue(e)) return false
-        if (coercing) return coercedScalarMatches(field, e)
-        return itemValueMatches(field.type, e)
-      }
-      return x.every(itemOk)
-    }
-    case 'contains':
-    case 'startsWith':
-    case 'endsWith':
-    case 'search':
-      return field.type === 'String' && coercedScalarMatches(field, x)
-    case 'mode':
-      return false // handled by the mode-specific config rules
-    case 'string_contains':
-    case 'string_starts_with':
-    case 'string_ends_with':
-      return field.type === 'Json' && typeof x === 'string'
-    case 'path':
-      // non-empty array of string segments (verified)
-      return (
-        field.type === 'Json' &&
-        Array.isArray(x) &&
-        x.length > 0 &&
-        x.every((e) => typeof e === 'string')
-      )
-    case 'array_contains':
-    case 'array_starts_with':
-    case 'array_ends_with':
-      // arbitrary JSON values (verified)
-      return field.type === 'Json'
-    default:
-      return true
+  if (['equals', 'not', 'lt', 'lte', 'gt', 'gte'].includes(op)) {
+    return orderedScalarValueMatches(meta, field, x, coercing)
   }
+  if (['in', 'notIn'].includes(op)) {
+    return scalarMembershipMatches(field, x, coercing)
+  }
+  if (['contains', 'startsWith', 'endsWith', 'search'].includes(op)) {
+    return field.type === 'String' && coercedScalarMatches(field, x)
+  }
+  if (op === 'mode') return false
+  return jsonOperatorValueMatches(field, op, x)
+
 }
 
 function enumMember(
@@ -1227,7 +1350,26 @@ function enumMember(
   return !values || values.includes(v as string)
 }
 
+function bigintItemMatches(v: unknown): boolean {
+  return (
+    (typeof v === 'number' &&
+      Number.isInteger(v) &&
+      v >= -9007199254740991 &&
+      v <= 9007199254740991) ||
+    (typeof v === 'string' && /^-?[0-9]+$/.test(v))
+  )
+}
+
+function decimalItemMatches(v: unknown): boolean {
+  return (
+    typeof v === 'number' ||
+    (typeof v === 'string' &&
+      /^-?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$/.test(v))
+  )
+}
+
 function itemValueMatches(type: string, v: unknown): boolean {
+  if (['String', 'DateTime', 'Bytes'].includes(type)) return typeof v === 'string'
   switch (type) {
     case 'Int':
       return typeof v === 'number' && Number.isInteger(v)
@@ -1235,24 +1377,10 @@ function itemValueMatches(type: string, v: unknown): boolean {
       return typeof v === 'number'
     case 'Boolean':
       return typeof v === 'boolean'
-    case 'String':
-    case 'DateTime':
-    case 'Bytes':
-      return typeof v === 'string'
     case 'BigInt':
-      return (
-        (typeof v === 'number' &&
-          Number.isInteger(v) &&
-          v >= -9007199254740991 &&
-          v <= 9007199254740991) ||
-        (typeof v === 'string' && /^-?[0-9]+$/.test(v))
-      )
+      return bigintItemMatches(v)
     case 'Decimal':
-      return (
-        typeof v === 'number' ||
-        (typeof v === 'string' &&
-          /^-?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$/.test(v))
-      )
+      return decimalItemMatches(v)
     default:
       return true
   }
@@ -1276,6 +1404,115 @@ function itemValueMatches(type: string, v: unknown): boolean {
  * Forced values are type-checked (see forcedValueMatchesField).
  * Returns null when the config is valid, else the problem description.
  */
+function isFlatUniqueField(meta: SchemaModelMeta, key: string): boolean {
+  return meta.uniqueFields.includes(key) &&
+    meta.fields.some((field) => field.name === key && (field.isId || field.isUnique))
+}
+
+function compoundSelectorFieldValuesProblem(
+  meta: SchemaModelMeta,
+  constraint: SchemaModelMeta['compoundUniques'][number],
+  key: string,
+  val: Record<string, unknown>,
+): string | null {
+  for (const [fk, fv] of Object.entries(val)) {
+    if (!constraint.fields.includes(fk)) {
+      return `unknown field "${fk}" in compound selector "${key}"`
+    }
+    if (isShapeObject(fv) && !isForcedShapeValue(fv)) {
+      return `compound selector field "${key}.${fk}" accepts only true or a forced value, not filter operators`
+    }
+    const fkField = fieldByName(meta, fk)
+    if (
+      fv !== true &&
+      !forcedValueMatchesField(meta, fkField ?? scalarGuess(fk), fv)
+    ) {
+      return `forced value for "${key}.${fk}" does not match the field type`
+    }
+  }
+  return null
+}
+
+function compoundSelectorProblem(
+  meta: SchemaModelMeta,
+  constraint: SchemaModelMeta['compoundUniques'][number],
+  key: string,
+  val: unknown,
+): string | null {
+  if (!isShapeObject(val) || isForcedShapeValue(val)) {
+    return `compound selector "${key}" must be configured with an object of field configs`
+  }
+  for (const fk of constraint.fields) {
+    if (!(fk in val)) {
+      return `compound selector "${key}" is missing field "${fk}"`
+    }
+  }
+  return compoundSelectorFieldValuesProblem(meta, constraint, key, val)
+}
+
+function extendedUniqueFieldProblem(
+  meta: SchemaModelMeta,
+  key: string,
+  keyField: SchemaFieldMeta | undefined,
+  val: unknown,
+): string | null {
+  // extended unique where (Prisma 5+, guard buildUniqueWhereSchema): a
+  // NON-unique scalar may ride beside a covering selector — the
+  // tenant-safe `{ id: true, siteId: force(tenant) }` form. Relations
+  // and unknown keys are guard-invalid.
+  if (
+    !keyField ||
+    (keyField.kind !== 'scalar' && keyField.kind !== 'enum')
+  ) {
+    return `"${key}" is not a scalar field or compound selector of ${meta.name}`
+  }
+  if (isShapeObject(val) && !isForcedShapeValue(val)) {
+    return `unique where "${key}" accepts only true or a forced value, not filter operators`
+  }
+  // guard parses it as a direct scalar with input coercion, nullable
+  // on optional fields — the same parse as forced data values
+  if (val !== true && !forcedDataValueMatches(meta, keyField, val)) {
+    return `forced value for "${key}" does not match the field type`
+  }
+  return null
+}
+
+function uniqueFieldProblem(
+  meta: SchemaModelMeta,
+  key: string,
+  keyField: SchemaFieldMeta | undefined,
+  val: unknown,
+): string | null {
+  if (isShapeObject(val) && !isForcedShapeValue(val)) {
+    return `unique where "${key}" accepts only true or a forced value, not filter operators`
+  }
+  if (
+    val !== true &&
+    keyField &&
+    !forcedValueMatchesField(meta, keyField, val)
+  ) {
+    return `forced value for "${key}" does not match the field type`
+  }
+  return null
+}
+
+function uniqueSelectorEntry(
+  meta: SchemaModelMeta,
+  key: string,
+  val: unknown,
+): { covered: boolean; problem: string | null } {
+  const constraint = meta.compoundUniques.find((c) => c.selector === key)
+  if (constraint) {
+    return { covered: true, problem: compoundSelectorProblem(meta, constraint, key, val) }
+  }
+  const flatUnique = isFlatUniqueField(meta, key)
+  const keyField = fieldByName(meta, key)
+  if (!flatUnique) {
+    return { covered: false, problem: extendedUniqueFieldProblem(meta, key, keyField, val) }
+  }
+  return { covered: true, problem: uniqueFieldProblem(meta, key, keyField, val) }
+}
+
 export function findUniqueWhereConfigProblem(
   meta: SchemaModelMeta,
   shapeWhere: unknown,
@@ -1289,70 +1526,9 @@ export function findUniqueWhereConfigProblem(
   }
   let covered = false
   for (const [key, val] of Object.entries(shapeWhere)) {
-    const constraint = meta.compoundUniques.find((c) => c.selector === key)
-    if (constraint) {
-      covered = true
-      if (!isShapeObject(val) || isForcedShapeValue(val)) {
-        return `compound selector "${key}" must be configured with an object of field configs`
-      }
-      for (const fk of constraint.fields) {
-        if (!(fk in val)) {
-          return `compound selector "${key}" is missing field "${fk}"`
-        }
-      }
-      for (const [fk, fv] of Object.entries(val)) {
-        if (!constraint.fields.includes(fk)) {
-          return `unknown field "${fk}" in compound selector "${key}"`
-        }
-        if (isShapeObject(fv) && !isForcedShapeValue(fv)) {
-          return `compound selector field "${key}.${fk}" accepts only true or a forced value, not filter operators`
-        }
-        const fkField = fieldByName(meta, fk)
-        if (
-          fv !== true &&
-          !forcedValueMatchesField(meta, fkField ?? scalarGuess(fk), fv)
-        ) {
-          return `forced value for "${key}.${fk}" does not match the field type`
-        }
-      }
-      continue
-    }
-    const flatUnique =
-      meta.uniqueFields.includes(key) &&
-      meta.fields.some((f) => f.name === key && (f.isId || f.isUnique))
-    const keyField = fieldByName(meta, key)
-    if (!flatUnique) {
-      // extended unique where (Prisma 5+, guard buildUniqueWhereSchema): a
-      // NON-unique scalar may ride beside a covering selector — the
-      // tenant-safe `{ id: true, siteId: force(tenant) }` form. Relations
-      // and unknown keys are guard-invalid.
-      if (
-        !keyField ||
-        (keyField.kind !== 'scalar' && keyField.kind !== 'enum')
-      ) {
-        return `"${key}" is not a scalar field or compound selector of ${meta.name}`
-      }
-      if (isShapeObject(val) && !isForcedShapeValue(val)) {
-        return `unique where "${key}" accepts only true or a forced value, not filter operators`
-      }
-      // guard parses it as a direct scalar with input coercion, nullable
-      // on optional fields — the same parse as forced data values
-      if (val !== true && !forcedDataValueMatches(meta, keyField, val)) {
-        return `forced value for "${key}" does not match the field type`
-      }
-      continue
-    }
-    covered = true
-    if (isShapeObject(val) && !isForcedShapeValue(val)) {
-      return `unique where "${key}" accepts only true or a forced value, not filter operators`
-    }
-    if (
-      val !== true &&
-      keyField &&
-      !forcedValueMatchesField(meta, keyField, val)
-    ) {
-      return `forced value for "${key}" does not match the field type`
-    }
+    const result = uniqueSelectorEntry(meta, key, val)
+    if (result.covered) covered = true
+    if (result.problem) return result.problem
   }
   if (!covered) {
     return `unique where must cover a unique constraint of ${meta.name} (a unique field or compound selector)`
@@ -1378,6 +1554,185 @@ function scalarGuess(name: string): SchemaFieldMeta {
   }
 }
 
+function relationFilterKeysProblem(
+  key: string,
+  val: Record<string, unknown>,
+  isList: boolean,
+): string | null {
+  for (const k of Object.keys(val)) {
+    if (isList) {
+      if (k !== 'some' && k !== 'every' && k !== 'none') {
+        return `to-many relation "${key}" accepts only some/every/none, not "${k}"`
+      }
+    } else if (k !== 'is' && k !== 'isNot') {
+      return `to-one relation "${key}" accepts only is/isNot, not "${k}"`
+    }
+  }
+  return null
+}
+
+function manyRelationFilterProblem(
+  relatedMeta: SchemaModelMeta,
+  key: string,
+  val: Record<string, unknown>,
+  negated: boolean,
+): string | null {
+  const problem = relationFilterKeysProblem(key, val, true)
+  if (problem) return problem
+  for (const op of ['some', 'every', 'none'] as const) {
+    const opVal = val[op]
+    if (opVal === undefined) continue
+    if (!isShapeObject(opVal) || Object.keys(opVal).length === 0) {
+      return `relation operator "${key}.${op}" must define at least one operator config`
+    }
+    const nested = filterWhereConfigProblem(
+      relatedMeta,
+      opVal,
+      negated || op === 'none',
+    )
+    if (nested) return nested
+  }
+  return null
+}
+
+function oneRelationFilterProblem(
+  relatedMeta: SchemaModelMeta,
+  key: string,
+  val: Record<string, unknown>,
+  negated: boolean,
+): string | null {
+  const problem = relationFilterKeysProblem(key, val, false)
+  if (problem) return problem
+  for (const op of ['is', 'isNot'] as const) {
+    const opVal = val[op]
+    if (opVal === undefined) continue
+    // `is: null` / `isNot: null` are legal forced configs
+    if (opVal === null) continue
+    if (!isShapeObject(opVal) || Object.keys(opVal).length === 0) {
+      return `relation operator "${key}.${op}" must define at least one operator config`
+    }
+    const nested = filterWhereConfigProblem(
+      relatedMeta,
+      opVal,
+      negated || op === 'isNot',
+    )
+    if (nested) return nested
+  }
+  return null
+}
+
+function relationFilterProblem(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  key: string,
+  val: unknown,
+  negated: boolean,
+): string | null {
+  if (!isShapeObject(val) || isForcedShapeValue(val)) {
+    return `relation "${key}" must be configured with an object`
+  }
+  if (Object.keys(val).length === 0) {
+    return `relation "${key}" must define at least one operator`
+  }
+  const relatedMeta = meta.modelIndex.get(field.type)
+  if (!relatedMeta) return null
+  return field.isList
+    ? manyRelationFilterProblem(relatedMeta, key, val, negated)
+    : oneRelationFilterProblem(relatedMeta, key, val, negated)
+}
+
+function filterModeProblem(
+  field: SchemaFieldMeta,
+  key: string,
+  opVal: unknown,
+  negated: boolean,
+): string | null {
+  if (field.type !== 'String') {
+    return `"mode" is only valid on String fields, not "${key}"`
+  }
+  if (negated && opVal !== true) {
+    return `"mode" of "${key}" cannot be forced under a negating operator`
+  }
+  if (opVal !== true && opVal !== 'default' && opVal !== 'insensitive') {
+    return `"mode" of "${key}" must be true, 'default' or 'insensitive'`
+  }
+  return null
+}
+
+type FilterOperatorContext = {
+  meta: SchemaModelMeta
+  field: SchemaFieldMeta
+  key: string
+  negated: boolean
+  allowed: readonly string[]
+}
+
+function filterOperatorProblem(
+  context: FilterOperatorContext,
+  op: string,
+  opVal: unknown,
+): string | null {
+  const { meta, field, key, negated, allowed } = context
+  if (!allowed.includes(op)) {
+    return `operator "${op}" is not supported for ${field.kind === 'enum' ? 'enum' : field.type} field "${key}"`
+  }
+  if (opVal === true) return null
+  if (negated) {
+    return `"${key}" under a negating operator (none/isNot) cannot carry forced values`
+  }
+  // `not` also accepts a nested filter object of plain values; every
+  // other operator takes true or a forced value
+  if (isShapeObject(opVal) && !isForcedShapeValue(opVal) && op !== 'not') {
+    return `operator "${op}" of "${key}" accepts only true or a forced value`
+  }
+  if (!forcedOperatorValueMatches(meta, field, op, opVal)) {
+    return `forced value for "${key}.${op}" does not match the operator`
+  }
+  return null
+}
+
+function scalarFilterConfig(
+  key: string,
+  val: unknown,
+  negated: boolean,
+): { error: string } | { config: Record<string, unknown> } {
+  if (negated && isForcedShapeValue(val)) {
+    return { error: `"${key}" under a negating operator (none/isNot) cannot carry forced values` }
+  }
+  if (!isShapeObject(val) || isForcedShapeValue(val)) {
+    return { error: `filter "${key}" must be configured with an object of operators` }
+  }
+  if (Object.keys(val).length === 0) {
+    return { error: `filter "${key}" must configure at least one operator` }
+  }
+  return { config: val }
+}
+
+function scalarFilterProblem(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  key: string,
+  val: unknown,
+  negated: boolean,
+): string | null {
+  const result = scalarFilterConfig(key, val, negated)
+  if ('error' in result) return result.error
+  const cfg = result.config
+  const allowed = allowedFilterOperators(field)
+  const opKeys = Object.keys(cfg).filter((k) => k !== 'mode')
+  if (opKeys.length === 0) {
+    return `filter "${key}" configures only "mode" but no operator`
+  }
+  const context = { meta, field, key, negated, allowed }
+  for (const [op, opVal] of Object.entries(cfg)) {
+    const problem = op === 'mode'
+      ? filterModeProblem(field, key, opVal, negated)
+      : filterOperatorProblem(context, op, opVal)
+    if (problem) return problem
+  }
+  return null
+}
+
 /**
  * Whether a FILTER-context where config is guard-valid (verified against
  * the 1.33 runtime): operator objects with known per-type operators, no
@@ -1387,6 +1742,34 @@ function scalarGuess(name: string): SchemaFieldMeta {
  * client-controlled and forced" even when the config is forced-only).
  * Returns null when valid, else the problem description.
  */
+function combinatorFilterProblem(
+  meta: SchemaModelMeta,
+  key: string,
+  val: unknown,
+): string | null {
+  if (!isShapeObject(val) || Object.keys(val).length === 0) {
+    return `combinator "${key}" must be configured with a non-empty object of fields`
+  }
+  const nested = filterWhereConfigProblem(meta, val)
+  if (nested) return nested
+  return null
+}
+
+function fieldFilterProblem(
+  meta: SchemaModelMeta,
+  key: string,
+  val: unknown,
+  negated: boolean,
+): string | null {
+  const field = meta.fields.find((f) => f.name === key)
+  if (!field) return `"${key}" is not a field of ${meta.name}`
+  if (field.kind === 'object') {
+    return relationFilterProblem(meta, field, key, val, negated)
+  }
+  if (field.kind !== 'scalar' && field.kind !== 'enum') return null
+  return scalarFilterProblem(meta, field, key, val, negated)
+}
+
 export function filterWhereConfigProblem(
   meta: SchemaModelMeta,
   shapeWhere: unknown,
@@ -1400,111 +1783,12 @@ export function filterWhereConfigProblem(
   }
   for (const [key, val] of Object.entries(shapeWhere)) {
     if (WHERE_COMBINATORS.has(key)) {
-      if (!isShapeObject(val) || Object.keys(val).length === 0) {
-        return `combinator "${key}" must be configured with a non-empty object of fields`
-      }
-      const nested = filterWhereConfigProblem(meta, val)
-      if (nested) return nested
+      const problem = combinatorFilterProblem(meta, key, val)
+      if (problem) return problem
       continue
     }
-    const field = meta.fields.find((f) => f.name === key)
-    if (!field) return `"${key}" is not a field of ${meta.name}`
-    if (field.kind === 'object') {
-      if (!isShapeObject(val) || isForcedShapeValue(val)) {
-        return `relation "${key}" must be configured with an object`
-      }
-      if (Object.keys(val).length === 0) {
-        return `relation "${key}" must define at least one operator`
-      }
-      const relatedMeta = meta.modelIndex.get(field.type)
-      if (!relatedMeta) continue
-      if (field.isList) {
-        for (const k of Object.keys(val)) {
-          if (k !== 'some' && k !== 'every' && k !== 'none') {
-            return `to-many relation "${key}" accepts only some/every/none, not "${k}"`
-          }
-        }
-        for (const op of ['some', 'every', 'none'] as const) {
-          const opVal = val[op]
-          if (opVal === undefined) continue
-          if (!isShapeObject(opVal) || Object.keys(opVal).length === 0) {
-            return `relation operator "${key}.${op}" must define at least one operator config`
-          }
-          const nested = filterWhereConfigProblem(
-            relatedMeta,
-            opVal,
-            negated || op === 'none',
-          )
-          if (nested) return nested
-        }
-      } else {
-        for (const k of Object.keys(val)) {
-          if (k !== 'is' && k !== 'isNot') {
-            return `to-one relation "${key}" accepts only is/isNot, not "${k}"`
-          }
-        }
-        for (const op of ['is', 'isNot'] as const) {
-          const opVal = val[op]
-          if (opVal === undefined) continue
-          // `is: null` / `isNot: null` are legal forced configs
-          if (opVal === null) continue
-          if (!isShapeObject(opVal) || Object.keys(opVal).length === 0) {
-            return `relation operator "${key}.${op}" must define at least one operator config`
-          }
-          const nested = filterWhereConfigProblem(
-            relatedMeta,
-            opVal,
-            negated || op === 'isNot',
-          )
-          if (nested) return nested
-        }
-      }
-      continue
-    }
-    if (field.kind !== 'scalar' && field.kind !== 'enum') continue
-    if (negated && isForcedShapeValue(val)) {
-      return `"${key}" under a negating operator (none/isNot) cannot carry forced values`
-    }
-    if (!isShapeObject(val) || isForcedShapeValue(val)) {
-      return `filter "${key}" must be configured with an object of operators`
-    }
-    if (Object.keys(val).length === 0) {
-      return `filter "${key}" must configure at least one operator`
-    }
-    const allowed = allowedFilterOperators(field)
-    const opKeys = Object.keys(val).filter((k) => k !== 'mode')
-    if (opKeys.length === 0) {
-      return `filter "${key}" configures only "mode" but no operator`
-    }
-    for (const [op, opVal] of Object.entries(val)) {
-      if (op === 'mode') {
-        if (field.type !== 'String') {
-          return `"mode" is only valid on String fields, not "${key}"`
-        }
-        if (negated && opVal !== true) {
-          return `"mode" of "${key}" cannot be forced under a negating operator`
-        }
-        if (opVal !== true && opVal !== 'default' && opVal !== 'insensitive') {
-          return `"mode" of "${key}" must be true, 'default' or 'insensitive'`
-        }
-        continue
-      }
-      if (!allowed.includes(op)) {
-        return `operator "${op}" is not supported for ${field.kind === 'enum' ? 'enum' : field.type} field "${key}"`
-      }
-      if (opVal === true) continue
-      if (negated) {
-        return `"${key}" under a negating operator (none/isNot) cannot carry forced values`
-      }
-      // `not` also accepts a nested filter object of plain values; every
-      // other operator takes true or a forced value
-      if (isShapeObject(opVal) && !isForcedShapeValue(opVal) && op !== 'not') {
-        return `operator "${op}" of "${key}" accepts only true or a forced value`
-      }
-      if (!forcedOperatorValueMatches(meta, field, op, opVal)) {
-        return `forced value for "${key}.${op}" does not match the operator`
-      }
-    }
+    const problem = fieldFilterProblem(meta, key, val, negated)
+    if (problem) return problem
   }
   return null
 }
@@ -1558,42 +1842,22 @@ const OP_SHAPE_KEYS: Record<string, readonly string[]> = {
  * Registration refuses a shape with any problem.
  * Returns null when valid, else the problem description.
  */
-export function argsShapeConfigProblem(
+function readPaginationConfigProblem(shape: Record<string, unknown>): string | null {
+  if (shape.take !== undefined) {
+    const problem = takeConfigProblem(shape.take)
+    if (problem) return problem
+  }
+  if (shape.skip !== undefined && shape.skip !== true) {
+    return 'skip config must be true'
+  }
+  return null
+}
+
+function readSelectionAndPaginationProblem(
   meta: SchemaModelMeta,
   operation: string,
-  shape: unknown,
+  shape: Record<string, unknown>,
 ): string | null {
-  if (!isShapeObject(shape)) return null // dynamic shape: checked per call
-  const allowedKeys = OP_SHAPE_KEYS[operation]
-  if (allowedKeys) {
-    for (const key of Object.keys(shape)) {
-      if (!allowedKeys.includes(key)) {
-        return `"${key}" is not a valid shape config key for ${operation}`
-      }
-    }
-  }
-  if (operation === 'findUnique' || operation === 'findUniqueOrThrow') {
-    if (shape.where === undefined) {
-      return 'findUnique shape must define "where"'
-    }
-    const problem = findUniqueWhereConfigProblem(meta, shape.where)
-    if (problem) return problem
-  } else if (shape.where !== undefined) {
-    const problem = filterWhereConfigProblem(meta, shape.where)
-    if (problem) return problem
-  }
-  if (shape.orderBy !== undefined) {
-    const problem = orderByConfigProblem(meta, shape.orderBy)
-    if (problem) return problem
-  }
-  if (shape.distinct !== undefined) {
-    const problem = distinctConfigProblem(meta, shape.distinct)
-    if (problem) return problem
-  }
-  if (shape.cursor !== undefined) {
-    const problem = cursorConfigProblem(meta, shape.cursor)
-    if (problem) return problem
-  }
   for (const key of ['select', 'include'] as const) {
     if (shape[key] === undefined) continue
     if (operation === 'count' && key === 'select') {
@@ -1607,14 +1871,65 @@ export function argsShapeConfigProblem(
     const problem = projectionConfigProblem(meta, shape[key], key)
     if (problem) return problem
   }
-  if (shape.take !== undefined) {
-    const problem = takeConfigProblem(shape.take)
+  return readPaginationConfigProblem(shape)
+}
+
+function readWhereConfigProblem(
+  meta: SchemaModelMeta,
+  operation: string,
+  shape: Record<string, unknown>,
+): string | null {
+  if (operation === 'findUnique' || operation === 'findUniqueOrThrow') {
+    if (shape.where === undefined) {
+      return 'findUnique shape must define "where"'
+    }
+    const problem = findUniqueWhereConfigProblem(meta, shape.where)
+    if (problem) return problem
+  } else if (shape.where !== undefined) {
+    const problem = filterWhereConfigProblem(meta, shape.where)
     if (problem) return problem
   }
-  if (shape.skip !== undefined && shape.skip !== true) {
-    return 'skip config must be true'
+  return null
+}
+
+function readShapeKeysProblem(
+  operation: string,
+  shape: Record<string, unknown>,
+): string | null {
+  const allowedKeys = OP_SHAPE_KEYS[operation]
+  if (allowedKeys) {
+    for (const key of Object.keys(shape)) {
+      if (!allowedKeys.includes(key)) {
+        return `"${key}" is not a valid shape config key for ${operation}`
+      }
+    }
   }
   return null
+}
+
+export function argsShapeConfigProblem(
+  meta: SchemaModelMeta,
+  operation: string,
+  shape: unknown,
+): string | null {
+  if (!isShapeObject(shape)) return null // dynamic shape: checked per call
+  const keysProblem = readShapeKeysProblem(operation, shape)
+  if (keysProblem) return keysProblem
+  const whereProblem = readWhereConfigProblem(meta, operation, shape)
+  if (whereProblem) return whereProblem
+  if (shape.orderBy !== undefined) {
+    const problem = orderByConfigProblem(meta, shape.orderBy)
+    if (problem) return problem
+  }
+  if (shape.distinct !== undefined) {
+    const problem = distinctConfigProblem(meta, shape.distinct)
+    if (problem) return problem
+  }
+  if (shape.cursor !== undefined) {
+    const problem = cursorConfigProblem(meta, shape.cursor)
+    if (problem) return problem
+  }
+  return readSelectionAndPaginationProblem(meta, operation, shape)
 }
 
 // ---------------------------------------------------------------------------
@@ -1665,6 +1980,47 @@ const UPDATE_DATA_WRITE_OPS = new Set([
  * accepts bigint, Bytes accepts Uint8Array, String/Int/Float accept their
  * coerced forms, Json accepts any JSON value (plain objects included).
  */
+function validDataDate(value: unknown): boolean {
+  return (
+    (value instanceof Date && !isNaN(value.getTime())) ||
+    (typeof value === 'string' && !isNaN(Date.parse(value)))
+  )
+}
+
+function finiteDataFloat(field: SchemaFieldMeta, value: unknown): boolean {
+  return coercedScalarMatches(field, value) &&
+    (typeof value !== 'number' || Number.isFinite(value))
+}
+
+function scalarDataItemMatches(field: SchemaFieldMeta, x: unknown): boolean {
+  const type = field.type
+  if (['String', 'Int'].includes(type)) return coercedScalarMatches(field, x)
+  switch (type) {
+    case 'DateTime':
+      return validDataDate(x)
+    case 'BigInt':
+      return typeof x === 'bigint' || itemValueMatches('BigInt', x)
+    case 'Bytes':
+      return typeof x === 'string' || x instanceof Uint8Array
+    case 'Float':
+      // guard Float base is z.number().finite()
+      return finiteDataFloat(field, x)
+    case 'Json':
+      return true
+    default:
+      return itemValueMatches(field.type, x)
+  }
+}
+
+function dataItemValueMatches(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  x: unknown,
+): boolean {
+  if (field.kind === 'enum') return enumMember(meta, field, x)
+  return scalarDataItemMatches(field, x)
+}
+
 function forcedDataValueMatches(
   meta: SchemaModelMeta,
   field: SchemaFieldMeta,
@@ -1675,33 +2031,7 @@ function forcedDataValueMatches(
     : value
   if (v === undefined) return false
   if (v === null) return field.type === 'Json' || !field.isRequired
-  const itemOk = (x: unknown): boolean => {
-    if (field.kind === 'enum') return enumMember(meta, field, x)
-    switch (field.type) {
-      case 'DateTime':
-        return (
-          (x instanceof Date && !isNaN(x.getTime())) ||
-          (typeof x === 'string' && !isNaN(Date.parse(x)))
-        )
-      case 'BigInt':
-        return typeof x === 'bigint' || itemValueMatches('BigInt', x)
-      case 'Bytes':
-        return typeof x === 'string' || x instanceof Uint8Array
-      case 'Float':
-        // guard Float base is z.number().finite()
-        return (
-          coercedScalarMatches(field, x) &&
-          (typeof x !== 'number' || Number.isFinite(x))
-        )
-      case 'String':
-      case 'Int':
-        return coercedScalarMatches(field, x)
-      case 'Json':
-        return true
-      default:
-        return itemValueMatches(field.type, x)
-    }
-  }
+  const itemOk = (x: unknown) => dataItemValueMatches(meta, field, x)
   if (field.isList) return Array.isArray(v) && v.every(itemOk)
   return itemOk(v)
 }
@@ -1714,6 +2044,54 @@ function forcedDataValueMatches(
  * must be guard-valid: known fields, true, a typed literal or force().
  * Returns null when valid, else the problem description.
  */
+function dataConfiguredValueProblem(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  name: string,
+  val: unknown,
+  mode: 'create' | 'update',
+): string | null {
+  if (typeof val === 'function') {
+    return `inline refine on "${name}" cannot be mirrored in an MCP ${mode} schema`
+  }
+  if (val === true) return null
+  // a plain object is a forced JSON literal on Json fields; anywhere else
+  // it is an operator/relation-style config guard cannot parse as data
+  if (
+    field.type !== 'Json' &&
+    isShapeObject(val) &&
+    !isForcedShapeValue(val)
+  ) {
+    return `"${name}" in ${mode} data accepts true, a literal or force(), not an object`
+  }
+  if (!forcedDataValueMatches(meta, field, val)) {
+    return `forced value for "${name}" does not match the field type`
+  }
+  return null
+}
+
+function dataFieldConfigProblem(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  name: string,
+  val: unknown,
+  mode: 'create' | 'update',
+): string | null {
+  if (field.isUpdatedAt) {
+    return `updatedAt field "${name}" cannot be configured in ${mode} data`
+  }
+  if (field.kind === 'object') {
+    return `relation field "${name}" cannot be exposed as MCP ${mode} data — keep relation writes REST-only`
+  }
+  if (field.kind === 'unsupported') {
+    if (val === true || typeof val === 'function') {
+      return `unsupported field "${name}" cannot be client-controlled`
+    }
+    return null
+  }
+  return dataConfiguredValueProblem(meta, field, name, val, mode)
+}
+
 export function dataConfigProblem(
   meta: SchemaModelMeta,
   dataConfig: unknown,
@@ -1727,34 +2105,8 @@ export function dataConfigProblem(
     if (!field) {
       return `unknown field "${name}" in ${mode} data`
     }
-    if (field.isUpdatedAt) {
-      return `updatedAt field "${name}" cannot be configured in ${mode} data`
-    }
-    if (field.kind === 'object') {
-      return `relation field "${name}" cannot be exposed as MCP ${mode} data — keep relation writes REST-only`
-    }
-    if (field.kind === 'unsupported') {
-      if (val === true || typeof val === 'function') {
-        return `unsupported field "${name}" cannot be client-controlled`
-      }
-      continue
-    }
-    if (typeof val === 'function') {
-      return `inline refine on "${name}" cannot be mirrored in an MCP ${mode} schema`
-    }
-    if (val === true) continue
-    // a plain object is a forced JSON literal on Json fields; anywhere else
-    // it is an operator/relation-style config guard cannot parse as data
-    if (
-      field.type !== 'Json' &&
-      isShapeObject(val) &&
-      !isForcedShapeValue(val)
-    ) {
-      return `"${name}" in ${mode} data accepts true, a literal or force(), not an object`
-    }
-    if (!forcedDataValueMatches(meta, field, val)) {
-      return `forced value for "${name}" does not match the field type`
-    }
+    const problem = dataFieldConfigProblem(meta, field, name, val, mode)
+    if (problem) return problem
   }
   return null
 }
@@ -1770,14 +2122,10 @@ export function dataConfigProblem(
  * problem. Only STATIC shapes reach here: MCP refuses dynamic write shapes
  * at tool creation. Returns null when valid, else the problem description.
  */
-export function writeShapeConfigProblem(
-  meta: SchemaModelMeta,
+function writeShapeKeysProblem(
   operation: string,
-  shape: unknown,
+  shape: Record<string, unknown>,
 ): string | null {
-  if (!isShapeObject(shape)) {
-    return `${operation} shape must be a static object`
-  }
   const allowedKeys = WRITE_OP_SHAPE_KEYS[operation]
   if (!allowedKeys) return `${operation} is not an MCP write operation`
   for (const key of Object.keys(shape)) {
@@ -1794,14 +2142,14 @@ export function writeShapeConfigProblem(
       return `${operation} shape must define "${key}"`
     }
   }
-  if (UNIQUE_WHERE_WRITE_OPS.has(operation)) {
-    const problem = findUniqueWhereConfigProblem(meta, shape.where)
-    if (problem) return problem
-  }
-  if (FILTER_WHERE_WRITE_OPS.has(operation)) {
-    const problem = filterWhereConfigProblem(meta, shape.where)
-    if (problem) return problem
-  }
+  return null
+}
+
+function writeDataValuesProblem(
+  meta: SchemaModelMeta,
+  operation: string,
+  shape: Record<string, unknown>,
+): string | null {
   if (CREATE_DATA_WRITE_OPS.has(operation)) {
     const problem = dataConfigProblem(meta, shape.data, 'create')
     if (problem) return problem
@@ -1816,6 +2164,37 @@ export function writeShapeConfigProblem(
     const updateProblem = dataConfigProblem(meta, shape.update, 'update')
     if (updateProblem) return updateProblem
   }
+  return null
+}
+
+function writeShapeValuesProblem(
+  meta: SchemaModelMeta,
+  operation: string,
+  shape: Record<string, unknown>,
+): string | null {
+  if (UNIQUE_WHERE_WRITE_OPS.has(operation)) {
+    const problem = findUniqueWhereConfigProblem(meta, shape.where)
+    if (problem) return problem
+  }
+  if (FILTER_WHERE_WRITE_OPS.has(operation)) {
+    const problem = filterWhereConfigProblem(meta, shape.where)
+    if (problem) return problem
+  }
+  return writeDataValuesProblem(meta, operation, shape)
+}
+
+export function writeShapeConfigProblem(
+  meta: SchemaModelMeta,
+  operation: string,
+  shape: unknown,
+): string | null {
+  if (!isShapeObject(shape)) {
+    return `${operation} shape must be a static object`
+  }
+  const keysProblem = writeShapeKeysProblem(operation, shape)
+  if (keysProblem) return keysProblem
+  const valuesProblem = writeShapeValuesProblem(meta, operation, shape)
+  if (valuesProblem) return valuesProblem
   for (const key of ['select', 'include'] as const) {
     if (shape[key] === undefined) continue
     const problem = projectionConfigProblem(meta, shape[key], key)
@@ -1825,29 +2204,22 @@ export function writeShapeConfigProblem(
 }
 
 /** Guard take config: positive finite integer, or { max, default? }. */
+function isPositiveFiniteInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && Number.isFinite(value) && value > 0
+}
+
 function takeConfigProblem(take: unknown): string | null {
-  const okNumber =
-    typeof take === 'number' &&
-    Number.isInteger(take) &&
-    Number.isFinite(take) &&
-    take > 0
+  const okNumber = isPositiveFiniteInteger(take)
   if (okNumber) return null
   if (isShapeObject(take)) {
     const max = take.max
     const def = take.default
     if (
-      typeof max === 'number' &&
-      Number.isInteger(max) &&
-      Number.isFinite(max) &&
-      max > 0
+      isPositiveFiniteInteger(max)
     ) {
       if (def === undefined) return null
       const okDefault =
-        typeof def === 'number' &&
-        Number.isInteger(def) &&
-        Number.isFinite(def) &&
-        def > 0 &&
-        def <= max
+        isPositiveFiniteInteger(def) && def <= max
       return okDefault
         ? null
         : 'take.default must be a positive integer <= take.max'
@@ -1857,6 +2229,20 @@ function takeConfigProblem(take: unknown): string | null {
 }
 
 /** Count-field selection: `_all` plus scalar/enum fields, each `true`. */
+function countScalarFieldProblem(
+  meta: SchemaModelMeta,
+  key: string,
+  val: unknown,
+): string | null {
+  const field = meta.fields.find((f) => f.name === key)
+  if (!field) return `unknown field "${key}" in count select`
+  if (field.kind !== 'scalar' && field.kind !== 'enum') {
+    return `count select field "${key}" must be a scalar`
+  }
+  if (val !== true) return `count select config for "${key}" must be true`
+  return null
+}
+
 function countFieldSelectConfigProblem(
   meta: SchemaModelMeta,
   cfg: unknown,
@@ -1869,12 +2255,50 @@ function countFieldSelectConfigProblem(
       if (val !== true) return 'count select "_all" must be true'
       continue
     }
-    const field = meta.fields.find((f) => f.name === key)
-    if (!field) return `unknown field "${key}" in count select`
-    if (field.kind !== 'scalar' && field.kind !== 'enum') {
-      return `count select field "${key}" must be a scalar`
+    const problem = countScalarFieldProblem(meta, key, val)
+    if (problem) return problem
+  }
+  return null
+}
+
+function relationOrderByProblem(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  key: string,
+  val: unknown,
+): string | null {
+  if (!isShapeObject(val) || Object.keys(val).length === 0) {
+    return `orderBy relation "${key}" must be configured with a non-empty object`
+  }
+  const relatedMeta = meta.modelIndex.get(field.type)
+  if (!relatedMeta) return null
+  if (field.isList) {
+    for (const k of Object.keys(val)) {
+      if (k !== '_count') {
+        return `to-many relation orderBy "${key}" only supports _count, not "${k}"`
+      }
     }
-    if (val !== true) return `count select config for "${key}" must be true`
+    if (val._count !== true) {
+      return `orderBy relation "${key}" _count must be exactly true`
+    }
+    return null
+  }
+  // to-one: validate the ENTIRE nested tree (finite literal, no cap)
+  const nested = orderByConfigProblem(relatedMeta, val)
+  if (nested) return nested
+  return null
+}
+
+function scalarOrderByProblem(
+  field: SchemaFieldMeta,
+  key: string,
+  val: unknown,
+): string | null {
+  if (!isSortableField(field)) {
+    return `${field.isList ? 'list' : 'Json'} field "${key}" cannot be used in orderBy`
+  }
+  if (val !== true) {
+    return `orderBy config for "${key}" must be true`
   }
   return null
 }
@@ -1890,33 +2314,12 @@ function orderByConfigProblem(
     const field = meta.fields.find((f) => f.name === key)
     if (!field) return `unknown field "${key}" in orderBy`
     if (field.kind === 'object') {
-      if (!isShapeObject(val) || Object.keys(val).length === 0) {
-        return `orderBy relation "${key}" must be configured with a non-empty object`
-      }
-      const relatedMeta = meta.modelIndex.get(field.type)
-      if (!relatedMeta) continue
-      if (field.isList) {
-        for (const k of Object.keys(val)) {
-          if (k !== '_count') {
-            return `to-many relation orderBy "${key}" only supports _count, not "${k}"`
-          }
-        }
-        if (val._count !== true) {
-          return `orderBy relation "${key}" _count must be exactly true`
-        }
-        continue
-      }
-      // to-one: validate the ENTIRE nested tree (finite literal, no cap)
-      const nested = orderByConfigProblem(relatedMeta, val)
-      if (nested) return nested
+      const problem = relationOrderByProblem(meta, field, key, val)
+      if (problem) return problem
       continue
     }
-    if (!isSortableField(field)) {
-      return `${field.isList ? 'list' : 'Json'} field "${key}" cannot be used in orderBy`
-    }
-    if (val !== true) {
-      return `orderBy config for "${key}" must be true`
-    }
+    const problem = scalarOrderByProblem(field, key, val)
+    if (problem) return problem
   }
   return null
 }
@@ -1941,6 +2344,28 @@ function distinctConfigProblem(
   return null
 }
 
+function compoundCursorProblem(
+  constraint: SchemaModelMeta['compoundUniques'][number],
+  key: string,
+  val: unknown,
+): string | null {
+  // guard requires the EXACT compound key set with literal `true` —
+  // extra fields and force() wrappers are both refused
+  if (!isShapeObject(val) || isForcedShapeValue(val)) {
+    return `cursor compound selector "${key}" must be configured with an object`
+  }
+  const keys = Object.keys(val)
+  if (keys.length !== constraint.fields.length) {
+    return `cursor compound selector "${key}" must configure exactly ${constraint.fields.join(', ')}`
+  }
+  for (const fk of constraint.fields) {
+    if (val[fk] !== true) {
+      return `cursor compound selector "${key}" requires every field configured as literal true`
+    }
+  }
+  return null
+}
+
 function cursorConfigProblem(
   meta: SchemaModelMeta,
   cfg: unknown,
@@ -1951,25 +2376,11 @@ function cursorConfigProblem(
   for (const [key, val] of Object.entries(cfg)) {
     const constraint = meta.compoundUniques.find((c) => c.selector === key)
     if (constraint) {
-      // guard requires the EXACT compound key set with literal `true` —
-      // extra fields and force() wrappers are both refused
-      if (!isShapeObject(val) || isForcedShapeValue(val)) {
-        return `cursor compound selector "${key}" must be configured with an object`
-      }
-      const keys = Object.keys(val)
-      if (keys.length !== constraint.fields.length) {
-        return `cursor compound selector "${key}" must configure exactly ${constraint.fields.join(', ')}`
-      }
-      for (const fk of constraint.fields) {
-        if (val[fk] !== true) {
-          return `cursor compound selector "${key}" requires every field configured as literal true`
-        }
-      }
+      const problem = compoundCursorProblem(constraint, key, val)
+      if (problem) return problem
       continue
     }
-    const flatUnique =
-      meta.uniqueFields.includes(key) &&
-      meta.fields.some((f) => f.name === key && (f.isId || f.isUnique))
+    const flatUnique = isFlatUniqueField(meta, key)
     if (!flatUnique) {
       return `cursor key "${key}" is not a unique field or compound selector of ${meta.name}`
     }
@@ -1995,6 +2406,157 @@ const NESTED_LIST_KEYS = new Set([
   'include',
 ])
 
+function oneRelationProjectionKeysProblem(
+  key: string,
+  val: Record<string, unknown>,
+): string | null {
+  for (const k of Object.keys(val)) {
+    if (k !== 'select' && k !== 'include') {
+      return `to-one relation "${key}" accepts only select/include, not "${k}"`
+    }
+  }
+  if (val.select !== undefined && val.include !== undefined) {
+    return `nested select for "${key}" cannot define both "select" and "include"`
+  }
+  return null
+}
+
+function oneRelationProjectionProblem(
+  relatedMeta: SchemaModelMeta,
+  key: string,
+  val: Record<string, unknown>,
+): string | null {
+  // to-one: only nested select/include projections (non-empty)
+  const keysProblem = oneRelationProjectionKeysProblem(key, val)
+  if (keysProblem) return keysProblem
+  for (const k of ['select', 'include'] as const) {
+    if (val[k] === undefined) continue
+    if (!isShapeObject(val[k]) || Object.keys(val[k]).length === 0) {
+      return `${k} config for "${key}" must be a non-empty object`
+    }
+    const nested = projectionConfigProblem(relatedMeta, val[k], k)
+    if (nested) return nested
+  }
+  return null
+}
+
+function nestedProjectionFiltersProblem(
+  relatedMeta: SchemaModelMeta,
+  val: Record<string, unknown>,
+): string | null {
+  if (val.where !== undefined) {
+    const nested = filterWhereConfigProblem(relatedMeta, val.where)
+    if (nested) return nested
+  }
+  if (val.orderBy !== undefined) {
+    const nested = orderByConfigProblem(relatedMeta, val.orderBy)
+    if (nested) return nested
+  }
+  if (val.cursor !== undefined) {
+    const nested = cursorConfigProblem(relatedMeta, val.cursor)
+    if (nested) return nested
+  }
+  return null
+}
+
+function nestedProjectionPaginationProblem(
+  key: string,
+  val: Record<string, unknown>,
+): string | null {
+  if (val.take !== undefined) {
+    const nested = takeConfigProblem(val.take)
+    if (nested) return `nested take for "${key}": ${nested}`
+  }
+  if (val.skip !== undefined && val.skip !== true) {
+    return `nested skip for "${key}" must be true`
+  }
+  return null
+}
+
+function manyRelationProjectionKeysProblem(
+  key: string,
+  val: Record<string, unknown>,
+): string | null {
+  for (const k of Object.keys(val)) {
+    if (!NESTED_LIST_KEYS.has(k)) {
+      return `nested list argument "${k}" is not allowed for "${key}"`
+    }
+  }
+  if (val.select !== undefined && val.include !== undefined) {
+    return `nested select for "${key}" cannot define both "select" and "include"`
+  }
+  return null
+}
+
+function manyRelationProjectionProblem(
+  relatedMeta: SchemaModelMeta,
+  key: string,
+  val: Record<string, unknown>,
+): string | null {
+  const keysProblem = manyRelationProjectionKeysProblem(key, val)
+  if (keysProblem) return keysProblem
+  const filtersProblem = nestedProjectionFiltersProblem(relatedMeta, val)
+  if (filtersProblem) return filtersProblem
+  const paginationProblem = nestedProjectionPaginationProblem(key, val)
+  if (paginationProblem) return paginationProblem
+  for (const k of ['select', 'include'] as const) {
+    if (val[k] === undefined) continue
+    if (!isShapeObject(val[k]) || Object.keys(val[k]).length === 0) {
+      return `nested ${k} for "${key}" must be a non-empty object`
+    }
+    const nested = projectionConfigProblem(relatedMeta, val[k], k)
+    if (nested) return nested
+  }
+  return null
+}
+
+function relationProjectionProblem(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  key: string,
+  val: unknown,
+  mode: 'select' | 'include',
+): string | null {
+  if (val === true) return null
+  if (!isShapeObject(val) || isForcedShapeValue(val)) {
+    return `${mode} relation "${key}" must be true or an object`
+  }
+  const relatedMeta = meta.modelIndex.get(field.type)
+  if (!relatedMeta) return null
+  return field.isList
+    ? manyRelationProjectionProblem(relatedMeta, key, val)
+    : oneRelationProjectionProblem(relatedMeta, key, val)
+}
+
+function scalarProjectionProblem(
+  key: string,
+  val: unknown,
+  mode: 'select' | 'include',
+): string | null {
+  if (mode === 'include') {
+    return `"${key}" is not a relation and cannot appear in include`
+  }
+  if (val !== true) return `${mode} config for "${key}" must be true`
+  return null
+}
+
+function projectionEntryProblem(
+  meta: SchemaModelMeta,
+  key: string,
+  val: unknown,
+  mode: 'select' | 'include',
+): string | null {
+  if (key === '_count') {
+    return countSelectConfigProblem(meta, val)
+  }
+  const field = meta.fields.find((f) => f.name === key)
+  if (!field) return `unknown field "${key}" in ${mode}`
+  if (field.kind !== 'object') {
+    return scalarProjectionProblem(key, val, mode)
+  }
+  return relationProjectionProblem(meta, field, key, val, mode)
+}
+
 function projectionConfigProblem(
   meta: SchemaModelMeta,
   cfg: unknown,
@@ -2004,83 +2566,63 @@ function projectionConfigProblem(
     return `${mode} config must be a non-empty object`
   }
   for (const [key, val] of Object.entries(cfg)) {
-    if (key === '_count') {
-      const problem = countSelectConfigProblem(meta, val)
-      if (problem) return problem
-      continue
-    }
-    const field = meta.fields.find((f) => f.name === key)
-    if (!field) return `unknown field "${key}" in ${mode}`
-    if (field.kind !== 'object') {
-      if (mode === 'include') {
-        return `"${key}" is not a relation and cannot appear in include`
-      }
-      if (val !== true) return `${mode} config for "${key}" must be true`
-      continue
-    }
-    if (val === true) continue
-    if (!isShapeObject(val) || isForcedShapeValue(val)) {
-      return `${mode} relation "${key}" must be true or an object`
-    }
-    const relatedMeta = meta.modelIndex.get(field.type)
-    if (!relatedMeta) continue
-    if (!field.isList) {
-      // to-one: only nested select/include projections (non-empty)
-      for (const k of Object.keys(val)) {
-        if (k !== 'select' && k !== 'include') {
-          return `to-one relation "${key}" accepts only select/include, not "${k}"`
-        }
-      }
-      if (val.select !== undefined && val.include !== undefined) {
-        return `nested select for "${key}" cannot define both "select" and "include"`
-      }
-      for (const k of ['select', 'include'] as const) {
-        if (val[k] === undefined) continue
-        if (!isShapeObject(val[k]) || Object.keys(val[k]).length === 0) {
-          return `${k} config for "${key}" must be a non-empty object`
-        }
-        const nested = projectionConfigProblem(relatedMeta, val[k], k)
-        if (nested) return nested
-      }
-      continue
-    }
-    for (const k of Object.keys(val)) {
-      if (!NESTED_LIST_KEYS.has(k)) {
-        return `nested list argument "${k}" is not allowed for "${key}"`
-      }
-    }
-    if (val.select !== undefined && val.include !== undefined) {
-      return `nested select for "${key}" cannot define both "select" and "include"`
-    }
-    if (val.where !== undefined) {
-      const nested = filterWhereConfigProblem(relatedMeta, val.where)
-      if (nested) return nested
-    }
-    if (val.orderBy !== undefined) {
-      const nested = orderByConfigProblem(relatedMeta, val.orderBy)
-      if (nested) return nested
-    }
-    if (val.cursor !== undefined) {
-      const nested = cursorConfigProblem(relatedMeta, val.cursor)
-      if (nested) return nested
-    }
-    if (val.take !== undefined) {
-      const nested = takeConfigProblem(val.take)
-      if (nested) return `nested take for "${key}": ${nested}`
-    }
-    if (val.skip !== undefined && val.skip !== true) {
-      return `nested skip for "${key}" must be true`
-    }
-    for (const k of ['select', 'include'] as const) {
-      if (val[k] === undefined) continue
-      if (!isShapeObject(val[k]) || Object.keys(val[k]).length === 0) {
-        return `nested ${k} for "${key}" must be a non-empty object`
-      }
-      const nested = projectionConfigProblem(relatedMeta, val[k], k)
-      if (nested) return nested
-    }
+    const problem = projectionEntryProblem(meta, key, val, mode)
+    if (problem) return problem
   }
   return null
+}
+
+function countRelationWhereProblem(
+  relatedMeta: SchemaModelMeta | undefined,
+  rk: string,
+  rv: unknown,
+): string | null {
+  if (
+    !isShapeObject(rv) ||
+    Object.keys(rv).length !== 1 ||
+    rv.where === undefined ||
+    !relatedMeta
+  ) {
+    return `_count.select entry "${rk}" accepts true or { where: ... }`
+  }
+  const nested = filterWhereConfigProblem(relatedMeta, rv.where)
+  if (nested) return nested
+  return null
+}
+
+function countRelationConfigProblem(
+  meta: SchemaModelMeta,
+  rk: string,
+  rv: unknown,
+): string | null {
+  const rel = meta.fields.find((f) => f.name === rk)
+  if (!rel || rel.kind !== 'object') {
+    return `unknown relation "${rk}" in _count.select`
+  }
+  if (!rel.isList) {
+    return `"${rk}" is a to-one relation and cannot be counted in _count.select`
+  }
+  if (rv === true) return null
+  const relatedMeta = meta.modelIndex.get(rel.type)
+  return countRelationWhereProblem(relatedMeta, rk, rv)
+}
+
+function countSelectionConfig(
+  val: unknown,
+): { error: string } | { selection: Record<string, unknown> } {
+  // guard: "Unknown key X in _count config" — ONLY `select` may appear
+  if (!isShapeObject(val) || isForcedShapeValue(val)) {
+    return { error: '_count config must be true or { select: { relation: ... } }' }
+  }
+  const keys = Object.keys(val)
+  if (keys.length !== 1 || keys[0] !== 'select') {
+    return { error: '_count config accepts only the "select" key' }
+  }
+  const sel = val.select
+  if (!isShapeObject(sel) || Object.keys(sel).length === 0) {
+    return { error: '_count config must be true or { select: { relation: ... } }' }
+  }
+  return { selection: sel }
 }
 
 function countSelectConfigProblem(
@@ -2088,38 +2630,12 @@ function countSelectConfigProblem(
   val: unknown,
 ): string | null {
   if (val === true) return null
-  // guard: "Unknown key X in _count config" — ONLY `select` may appear
-  if (!isShapeObject(val) || isForcedShapeValue(val)) {
-    return '_count config must be true or { select: { relation: ... } }'
-  }
-  const keys = Object.keys(val)
-  if (keys.length !== 1 || keys[0] !== 'select') {
-    return '_count config accepts only the "select" key'
-  }
-  const sel = val.select
-  if (!isShapeObject(sel) || Object.keys(sel).length === 0) {
-    return '_count config must be true or { select: { relation: ... } }'
-  }
+  const result = countSelectionConfig(val)
+  if ('error' in result) return result.error
+  const sel = result.selection
   for (const [rk, rv] of Object.entries(sel)) {
-    const rel = meta.fields.find((f) => f.name === rk)
-    if (!rel || rel.kind !== 'object') {
-      return `unknown relation "${rk}" in _count.select`
-    }
-    if (!rel.isList) {
-      return `"${rk}" is a to-one relation and cannot be counted in _count.select`
-    }
-    if (rv === true) continue
-    const relatedMeta = meta.modelIndex.get(rel.type)
-    if (
-      !isShapeObject(rv) ||
-      Object.keys(rv).length !== 1 ||
-      rv.where === undefined ||
-      !relatedMeta
-    ) {
-      return `_count.select entry "${rk}" accepts true or { where: ... }`
-    }
-    const nested = filterWhereConfigProblem(relatedMeta, rv.where)
-    if (nested) return nested
+    const problem = countRelationConfigProblem(meta, rk, rv)
+    if (problem) return problem
   }
   return null
 }
@@ -2139,6 +2655,89 @@ function countSelectConfigProblem(
  * - guard-invalid configs advertise nothing; registration refuses them
  *   (see findUniqueWhereConfigProblem).
  */
+function compoundFieldProperties(
+  meta: SchemaModelMeta,
+  fields: readonly string[],
+): Record<string, OperationSchemaObject> {
+  return Object.fromEntries(
+    fields.map((field) => {
+      const fieldMeta = meta.fields.find((candidate) => candidate.name === field)
+      return [field, fieldMeta ? scalarBaseSchema(meta, fieldMeta) : { type: 'string' }]
+    }),
+  )
+}
+
+function addExtendedUniqueFields(
+  meta: SchemaModelMeta,
+  shapeObj: Record<string, unknown>,
+  shapeKeys: Set<string>,
+  properties: Record<string, OperationSchemaObject>,
+): void {
+  // extended unique filters: client-controlled NON-unique scalars beside
+  // the selector — optional, nullable on optional fields (guard parses
+  // them with .nullable() when the field is optional). Only when the
+  // config covers a unique constraint: without one the config is
+  // guard-invalid and nothing beyond the selectors is advertised.
+  const coversConstraint = [...shapeKeys].some(
+    (k) =>
+      meta.compoundUniques.some((c) => c.selector === k) ||
+      isFlatUniqueField(meta, k),
+  )
+  for (const f of coversConstraint ? meta.fields : []) {
+    if (f.kind !== 'scalar' && f.kind !== 'enum') continue
+    if (properties[f.name] !== undefined) continue
+    if (meta.compoundUniques.some((c) => c.selector === f.name)) continue
+    if (shapeObj[f.name] !== true) continue
+    const base = scalarBaseSchema(meta, f)
+    properties[f.name] = f.isRequired ? base : nullableUnion(base)
+  }
+}
+
+type UniqueSelectorSelection = {
+  properties: Record<string, OperationSchemaObject>
+  requiredKeys: string[]
+}
+
+function addFlatUniqueSelectors(
+  meta: SchemaModelMeta,
+  shapeObj: Record<string, unknown>,
+  shapeKeys: Set<string>,
+  selection: UniqueSelectorSelection,
+): void {
+  const { properties, requiredKeys } = selection
+  for (const f of meta.fields) {
+    if (!(f.isId || f.isUnique) || !meta.uniqueFields.includes(f.name)) {
+      continue
+    }
+    if (!shapeKeys.has(f.name) || shapeObj[f.name] !== true) continue
+    properties[f.name] = scalarBaseSchema(meta, f)
+    requiredKeys.push(f.name)
+  }
+}
+
+function addCompoundUniqueSelectors(
+  meta: SchemaModelMeta,
+  shapeObj: Record<string, unknown>,
+  shapeKeys: Set<string>,
+  selection: UniqueSelectorSelection,
+): void {
+  const { properties, requiredKeys } = selection
+  for (const cu of meta.compoundUniques) {
+    if (!shapeKeys.has(cu.selector)) continue
+    const inner = shapeObj[cu.selector]
+    if (!isShapeObject(inner) || isForcedShapeValue(inner)) continue
+    const clientFields = cu.fields.filter((f) => inner[f] === true)
+    if (clientFields.length === 0) continue // fully forced — server-owned
+    properties[cu.selector] = {
+      type: 'object',
+      properties: compoundFieldProperties(meta, clientFields),
+      required: [...clientFields],
+      additionalProperties: false,
+    }
+    requiredKeys.push(cu.selector)
+  }
+}
+
 export function uniqueSelectorWhereSchema(
   meta: SchemaModelMeta,
   shapeWhere: unknown,
@@ -2150,52 +2749,10 @@ export function uniqueSelectorWhereSchema(
   const requiredKeys: string[] = []
 
   if (shapeObj && shapeKeys) {
-    for (const f of meta.fields) {
-      if (!(f.isId || f.isUnique) || !meta.uniqueFields.includes(f.name)) {
-        continue
-      }
-      if (!shapeKeys.has(f.name) || shapeObj[f.name] !== true) continue
-      properties[f.name] = scalarBaseSchema(meta, f)
-      requiredKeys.push(f.name)
-    }
-    for (const cu of meta.compoundUniques) {
-      if (!shapeKeys.has(cu.selector)) continue
-      const inner = shapeObj[cu.selector]
-      if (!isShapeObject(inner) || isForcedShapeValue(inner)) continue
-      const clientFields = cu.fields.filter((f) => inner[f] === true)
-      if (clientFields.length === 0) continue // fully forced — server-owned
-      properties[cu.selector] = {
-        type: 'object',
-        properties: Object.fromEntries(
-          clientFields.map((f) => {
-            const fm = meta.fields.find((x) => x.name === f)
-            return [f, fm ? scalarBaseSchema(meta, fm) : { type: 'string' }]
-          }),
-        ),
-        required: [...clientFields],
-        additionalProperties: false,
-      }
-      requiredKeys.push(cu.selector)
-    }
-    // extended unique filters: client-controlled NON-unique scalars beside
-    // the selector — optional, nullable on optional fields (guard parses
-    // them with .nullable() when the field is optional). Only when the
-    // config covers a unique constraint: without one the config is
-    // guard-invalid and nothing beyond the selectors is advertised.
-    const coversConstraint = [...shapeKeys].some(
-      (k) =>
-        meta.compoundUniques.some((c) => c.selector === k) ||
-        (meta.uniqueFields.includes(k) &&
-          meta.fields.some((f) => f.name === k && (f.isId || f.isUnique))),
-    )
-    for (const f of coversConstraint ? meta.fields : []) {
-      if (f.kind !== 'scalar' && f.kind !== 'enum') continue
-      if (properties[f.name] !== undefined) continue
-      if (meta.compoundUniques.some((c) => c.selector === f.name)) continue
-      if (shapeObj[f.name] !== true) continue
-      const base = scalarBaseSchema(meta, f)
-      properties[f.name] = f.isRequired ? base : nullableUnion(base)
-    }
+    const selection = { properties, requiredKeys }
+    addFlatUniqueSelectors(meta, shapeObj, shapeKeys, selection)
+    addCompoundUniqueSelectors(meta, shapeObj, shapeKeys, selection)
+    addExtendedUniqueFields(meta, shapeObj, shapeKeys, properties)
   }
 
   const node: OperationSchemaObject = {
@@ -2226,6 +2783,24 @@ export function uniqueSelectorWhereSchema(
  * (any other cursor config is guard-invalid and advertises nothing).
  * Guard accepts several cursor keys in one input; at least one is required.
  */
+function addCompoundCursorSchemas(
+  meta: SchemaModelMeta,
+  cfg: Record<string, unknown>,
+  properties: Record<string, OperationSchemaObject>,
+): void {
+  for (const cu of meta.compoundUniques) {
+    const inner = cfg[cu.selector]
+    if (!isShapeObject(inner) || isForcedShapeValue(inner)) continue
+    if (!cu.fields.every((f) => inner[f] === true)) continue
+    properties[cu.selector] = {
+      type: 'object',
+      properties: compoundFieldProperties(meta, cu.fields),
+      required: [...cu.fields],
+      additionalProperties: false,
+    }
+  }
+}
+
 export function uniqueCursorSchema(
   meta: SchemaModelMeta,
   cursorCfg: unknown,
@@ -2243,22 +2818,7 @@ export function uniqueCursorSchema(
       if (cfg[f.name] !== true) continue
       properties[f.name] = scalarBaseSchema(meta, f)
     }
-    for (const cu of meta.compoundUniques) {
-      const inner = cfg[cu.selector]
-      if (!isShapeObject(inner) || isForcedShapeValue(inner)) continue
-      if (!cu.fields.every((f) => inner[f] === true)) continue
-      properties[cu.selector] = {
-        type: 'object',
-        properties: Object.fromEntries(
-          cu.fields.map((f) => {
-            const fm = meta.fields.find((x) => x.name === f)
-            return [f, fm ? scalarBaseSchema(meta, fm) : { type: 'string' }]
-          }),
-        ),
-        required: [...cu.fields],
-        additionalProperties: false,
-      }
-    }
+    addCompoundCursorSchemas(meta, cfg, properties)
   }
   return {
     type: 'object',
@@ -2282,16 +2842,71 @@ function isShapeObject(value: unknown): value is Record<string, unknown> {
  * object whose keys mirror EXACTLY what the nested shape configures, with
  * the configured take bound preserved.
  */
-function relationEntrySchema(
-  meta: SchemaModelMeta,
-  field: SchemaFieldMeta,
-  nestedShape: unknown,
-  relatedMeta: SchemaModelMeta | undefined,
-  depth: number,
-  mode: 'select' | 'include',
-): OperationSchemaObject {
-  const wrapperProps: Record<string, OperationSchemaObject> = {}
+type RelationSchemaContext = {
+  meta: SchemaModelMeta
+  relatedMeta: SchemaModelMeta | undefined
+  depth: number
+}
 
+function addRelationListPagination(
+  context: RelationSchemaContext,
+  nestedShape: Record<string, unknown>,
+  wrapperProps: Record<string, OperationSchemaObject>,
+): void {
+  const { meta, relatedMeta } = context
+  if (nestedShape.take !== undefined) {
+    const takeMax =
+      typeof nestedShape.take === 'number'
+        ? nestedShape.take
+        : isShapeObject(nestedShape.take) &&
+            typeof nestedShape.take.max === 'number'
+          ? nestedShape.take.max
+          : undefined
+    wrapperProps.take = takeSchema(takeMax)
+  }
+  if (nestedShape.skip !== undefined) {
+    // guard configures nested skip as `true`; input is a non-negative int
+    wrapperProps.skip = {
+      type: 'integer',
+      minimum: 0,
+      description: 'Skip related rows',
+    }
+  }
+  if (nestedShape.cursor !== undefined) {
+    wrapperProps.cursor = uniqueCursorSchema(
+      relatedMeta ?? meta,
+      nestedShape.cursor,
+    )
+  }
+}
+
+function addRelationListOptions(
+  context: RelationSchemaContext,
+  nestedShape: Record<string, unknown>,
+  wrapperProps: Record<string, OperationSchemaObject>,
+): void {
+  const { meta, relatedMeta, depth } = context
+  if (nestedShape.where !== undefined) {
+    // pass the nested where OBJECT: whereSchema narrows recursively from
+    // the configured tree (a key Set here would fall back to every field)
+    wrapperProps.where = whereSchema(
+      relatedMeta ?? meta,
+      nestedShape.where,
+      Math.max(0, depth),
+    )
+  }
+  if (nestedShape.orderBy !== undefined && relatedMeta) {
+    wrapperProps.orderBy = orderBySchema(relatedMeta, nestedShape.orderBy)
+  }
+  addRelationListPagination(context, nestedShape, wrapperProps)
+}
+
+function addNestedRelationProjections(
+  context: RelationSchemaContext,
+  nestedShape: unknown,
+  wrapperProps: Record<string, OperationSchemaObject>,
+): void {
+  const { relatedMeta, depth } = context
   // nested projections, only when the nested shape configures that key —
   // in BOTH modes (a select-mode shape may configure include and vice versa)
   const nestedSelectConfigured =
@@ -2315,47 +2930,24 @@ function relationEntrySchema(
     )
   }
 
+}
+
+function relationEntrySchema(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  nestedShape: unknown,
+  relatedMeta: SchemaModelMeta | undefined,
+  depth: number,
+): OperationSchemaObject {
+  const wrapperProps: Record<string, OperationSchemaObject> = {}
+
+  addNestedRelationProjections({ meta, relatedMeta, depth }, nestedShape, wrapperProps)
   // list relations may carry where/orderBy/take/skip/cursor under BOTH
   // select and include (prisma-guard 1.33 permits the configured arguments
   // in either projection) — only for the keys the nested shape configures;
   // orderBy narrows to the shape's declared fields, take preserves its bound
   if (field.isList && isShapeObject(nestedShape)) {
-    if (nestedShape.where !== undefined) {
-      // pass the nested where OBJECT: whereSchema narrows recursively from
-      // the configured tree (a key Set here would fall back to every field)
-      wrapperProps.where = whereSchema(
-        relatedMeta ?? meta,
-        nestedShape.where,
-        Math.max(0, depth),
-      )
-    }
-    if (nestedShape.orderBy !== undefined && relatedMeta) {
-      wrapperProps.orderBy = orderBySchema(relatedMeta, nestedShape.orderBy)
-    }
-    if (nestedShape.take !== undefined) {
-      const takeMax =
-        typeof nestedShape.take === 'number'
-          ? nestedShape.take
-          : isShapeObject(nestedShape.take) &&
-              typeof nestedShape.take.max === 'number'
-            ? nestedShape.take.max
-            : undefined
-      wrapperProps.take = takeSchema(takeMax)
-    }
-    if (nestedShape.skip !== undefined) {
-      // guard configures nested skip as `true`; input is a non-negative int
-      wrapperProps.skip = {
-        type: 'integer',
-        minimum: 0,
-        description: 'Skip related rows',
-      }
-    }
-    if (nestedShape.cursor !== undefined) {
-      wrapperProps.cursor = uniqueCursorSchema(
-        relatedMeta ?? meta,
-        nestedShape.cursor,
-      )
-    }
+    addRelationListOptions({ meta, relatedMeta, depth }, nestedShape, wrapperProps)
   }
 
   if (Object.keys(wrapperProps).length === 0) {
@@ -2383,43 +2975,53 @@ function relationEntrySchema(
  * `_count` projection schema in both guard-1.33 forms: `true` and
  * `{ select: { relation: true } }` (empty select is guard-invalid).
  */
+function countProjectionEntry(
+  meta: SchemaModelMeta,
+  f: SchemaFieldMeta,
+  entry: unknown,
+): OperationSchemaObject | undefined {
+  const relatedMeta = meta.modelIndex.get(f.type)
+  if (entry === true || !relatedMeta) {
+    return { type: 'boolean', const: true }
+  }
+  // configured filtered count: guard accepts `true`, `{}`,
+  // `{where:{}}` and the where mirror (all verified) — the union
+  // covers every form for forced AND client-controlled configs
+  if (isShapeObject(entry) && entry.where !== undefined) {
+    const whereNode = whereSchema(relatedMeta, entry.where)
+    return {
+      anyOf: [
+        { type: 'boolean', const: true },
+        {
+          type: 'object',
+          properties: { where: whereNode },
+          additionalProperties: false,
+        },
+      ],
+    }
+  }
+}
+
+function hasCountProjectionSelection(
+  cfg: unknown,
+): cfg is Record<string, unknown> & { select: Record<string, unknown> } {
+  return isShapeObject(cfg) && !isForcedShapeValue(cfg) && isShapeObject(cfg.select)
+}
+
 function countProjectionSchema(
   meta: SchemaModelMeta,
   cfg: unknown,
 ): OperationSchemaObject {
   if (cfg === true) return { type: 'boolean', const: true }
-  if (
-    isShapeObject(cfg) &&
-    !isForcedShapeValue(cfg) &&
-    isShapeObject(cfg.select)
-  ) {
+  if (hasCountProjectionSelection(cfg)) {
     const props: Record<string, OperationSchemaObject> = {}
     for (const f of meta.fields) {
       // _count counts LIST relations only (guard rejects to-one entries)
       if (f.kind !== 'object' || !f.isList) continue
       const entry = cfg.select[f.name]
       if (entry === undefined) continue
-      const relatedMeta = meta.modelIndex.get(f.type)
-      if (entry === true || !relatedMeta) {
-        props[f.name] = { type: 'boolean', const: true }
-        continue
-      }
-      // configured filtered count: guard accepts `true`, `{}`,
-      // `{where:{}}` and the where mirror (all verified) — the union
-      // covers every form for forced AND client-controlled configs
-      if (isShapeObject(entry) && entry.where !== undefined) {
-        const whereNode = whereSchema(relatedMeta, entry.where)
-        props[f.name] = {
-          anyOf: [
-            { type: 'boolean', const: true },
-            {
-              type: 'object',
-              properties: { where: whereNode },
-              additionalProperties: false,
-            },
-          ],
-        }
-      }
+      const projection = countProjectionEntry(meta, f, entry)
+      if (projection) props[f.name] = projection
     }
     // input mirrors the config: { select: { relation: ..., ... } }
     return {
@@ -2445,6 +3047,39 @@ function countProjectionSchema(
   }
 }
 
+type ProjectionFieldContext = {
+  meta: SchemaModelMeta
+  shapeValue: unknown
+  mode: 'select' | 'include'
+  depth: number
+  shapeKeys: Set<string> | undefined
+  properties: Record<string, OperationSchemaObject>
+}
+
+function addProjectionField(context: ProjectionFieldContext, field: SchemaFieldMeta): void {
+  const { meta, shapeValue, mode, depth, shapeKeys, properties } = context
+  if (shapeKeys && !shapeKeys.has(field.name)) return
+  if (mode === 'include' && field.kind !== 'object') {
+    // prisma-guard rejects scalar keys inside include; never advertise them
+    return
+  }
+  if (field.kind === 'object') {
+    const nestedShape = isShapeObject(shapeValue)
+      ? shapeValue[field.name]
+      : undefined
+    const relatedMeta = meta.modelIndex.get(field.type)
+    properties[field.name] = relationEntrySchema(
+      meta,
+      field,
+      nestedShape,
+      relatedMeta,
+      depth,
+    )
+    return
+  }
+  properties[field.name] = { type: 'boolean', const: true }
+}
+
 function projectionSchema(
   meta: SchemaModelMeta,
   shapeValue: unknown,
@@ -2456,27 +3091,7 @@ function projectionSchema(
     : undefined
   const properties: Record<string, OperationSchemaObject> = {}
   for (const field of meta.fields) {
-    if (shapeKeys && !shapeKeys.has(field.name)) continue
-    if (mode === 'include' && field.kind !== 'object') {
-      // prisma-guard rejects scalar keys inside include; never advertise them
-      continue
-    }
-    if (field.kind === 'object') {
-      const nestedShape = isShapeObject(shapeValue)
-        ? shapeValue[field.name]
-        : undefined
-      const relatedMeta = meta.modelIndex.get(field.type)
-      properties[field.name] = relationEntrySchema(
-        meta,
-        field,
-        nestedShape,
-        relatedMeta,
-        depth,
-        mode,
-      )
-      continue
-    }
-    properties[field.name] = { type: 'boolean', const: true }
+    addProjectionField({ meta, shapeValue, mode, depth, shapeKeys, properties }, field)
   }
   // _count is advertised only when the shape configures it — same parity
   // rule as every other projection key; both guard forms are mirrored:
@@ -2495,51 +3110,25 @@ function projectionSchema(
   return node
 }
 
-/**
- * The model-aware argument schema for one read operation under one static
- * guard shape. Only keys the shape declares are advertised; `where`,
- * `orderBy`, `distinct` and the projection keys are built from model
- * metadata, recursively for nested select/include trees.
- */
-export function buildModelAwareArgsSchema(
-  operation: string,
+function addUniqueWhereSchema(
   meta: SchemaModelMeta,
-  shape: unknown,
-): OperationSchemaObject {
-  if (!isShapeObject(shape)) {
-    // dynamic (function) shape: broad schema, runtime rejection
-    return buildOperationArgsSchema(operation)
+  where: unknown,
+  properties: Record<string, OperationSchemaObject>,
+  required: string[],
+): void {
+  properties.where = uniqueSelectorWhereSchema(meta, where)
+  const whereNode = properties.where
+  if ((whereNode.required && whereNode.required.length > 0) || whereNode.anyOf) {
+    required.push('where')
   }
-  const shapeKeys = new Set(Object.keys(shape))
-  const properties: Record<string, OperationSchemaObject> = {}
-  const required: string[] = []
+}
 
-  if (shapeKeys.has('where')) {
-    // where is narrowed by the shape's OWN where tree. findUnique gets a
-    // DEDICATED unique-selector schema (flat unique fields + compound
-    // selector objects, per prisma-guard 1.33) — never the generic filter
-    // schema, which would advertise filter operators on unique fields.
-    if (operation === 'findUnique') {
-      properties.where = uniqueSelectorWhereSchema(meta, shape.where)
-      const whereNode = properties.where as {
-        required?: string[]
-        anyOf?: unknown[]
-      }
-      // client-controlled selectors make `where` mandatory (guard rejects
-      // findUnique without it); anyOf alternatives each require their key
-      if (
-        (whereNode.required && whereNode.required.length > 0) ||
-        whereNode.anyOf
-      ) {
-        required.push('where')
-      }
-    } else {
-      properties.where = whereSchema(meta, shape.where)
-    }
-  } else if (operation === 'findUnique') {
-    // fully-forced (or absent) unique shape: clients send no where at all;
-    // guard enforces the forced selector server-side.
-  }
+function addReadOrderingSchemas(
+  meta: SchemaModelMeta,
+  shape: Record<string, unknown>,
+  shapeKeys: Set<string>,
+  properties: Record<string, OperationSchemaObject>,
+): void {
   if (shapeKeys.has('orderBy')) {
     properties.orderBy = orderBySchema(meta, shape.orderBy)
   }
@@ -2551,51 +3140,102 @@ export function buildModelAwareArgsSchema(
     // the same builder used for nested relation list args
     properties.cursor = uniqueCursorSchema(meta, shape.cursor)
   }
-  if (operation === 'count' && shapeKeys.has('select')) {
-    // count select: ONLY the keys the shape configures, at least one
-    // selected — no implicit _all, no relations
-    const selectShape = isShapeObject(shape.select)
-      ? new Set(Object.keys(shape.select))
-      : undefined
-    const props: Record<string, OperationSchemaObject> = {}
-    for (const field of meta.fields) {
-      if (field.kind !== 'scalar' && field.kind !== 'enum') continue
-      if (selectShape && !selectShape.has(field.name)) continue
-      props[field.name] = { type: 'boolean', const: true }
-    }
-    if (selectShape && selectShape.has('_all')) {
-      props._all = { type: 'boolean', const: true }
-    }
-    properties.select = {
-      type: 'object',
-      properties: props,
-      additionalProperties: false,
-      minProperties: 1,
-    }
+}
+
+type ReadSchemaContext = {
+  operation: string
+  meta: SchemaModelMeta
+  shape: Record<string, unknown>
+  shapeKeys: Set<string>
+  properties: Record<string, OperationSchemaObject>
+}
+
+function omitProjectionSchema(
+  meta: SchemaModelMeta,
+  shape: Record<string, unknown>,
+): OperationSchemaObject {
+  const omitKeys = isShapeObject(shape.omit)
+    ? new Set(Object.keys(shape.omit as Record<string, unknown>))
+    : undefined
+  const props: Record<string, OperationSchemaObject> = {}
+  for (const field of meta.fields) {
+    if (omitKeys && !omitKeys.has(field.name)) continue
+    props[field.name] = { type: 'boolean', const: true }
   }
+  return {
+    type: 'object',
+    properties: props,
+    additionalProperties: false,
+  }
+}
+
+function addReadProjectionSchemas(context: ReadSchemaContext): void {
+  const { operation, meta, shape, shapeKeys, properties } = context
   for (const key of ['select', 'include', 'omit'] as const) {
     if (!shapeKeys.has(key)) continue
     // count select is a COUNT-FIELD selection (handled above with _all +
     // scalars only); the generic projection loop would advertise relations
     if (operation === 'count' && key === 'select') continue
     if (key === 'omit') {
-      const omitKeys = isShapeObject(shape[key])
-        ? new Set(Object.keys(shape[key] as Record<string, unknown>))
-        : undefined
-      const props: Record<string, OperationSchemaObject> = {}
-      for (const field of meta.fields) {
-        if (omitKeys && !omitKeys.has(field.name)) continue
-        props[field.name] = { type: 'boolean', const: true }
-      }
-      properties.omit = {
-        type: 'object',
-        properties: props,
-        additionalProperties: false,
-      }
+      properties.omit = omitProjectionSchema(meta, shape)
       continue
     }
     properties[key] = projectionSchema(meta, shape[key], key, 0)
   }
+}
+
+function countSelectionSchema(
+  meta: SchemaModelMeta,
+  shape: Record<string, unknown>,
+): OperationSchemaObject {
+  // count select: ONLY the keys the shape configures, at least one
+  // selected — no implicit _all, no relations
+  const selectShape = isShapeObject(shape.select)
+    ? new Set(Object.keys(shape.select))
+    : undefined
+  const props: Record<string, OperationSchemaObject> = {}
+  for (const field of meta.fields) {
+    if (field.kind !== 'scalar' && field.kind !== 'enum') continue
+    if (selectShape && !selectShape.has(field.name)) continue
+    props[field.name] = { type: 'boolean', const: true }
+  }
+  if (selectShape && selectShape.has('_all')) {
+    props._all = { type: 'boolean', const: true }
+  }
+  return {
+    type: 'object',
+    properties: props,
+    additionalProperties: false,
+    minProperties: 1,
+  }
+}
+
+/**
+ * The model-aware argument schema for one read operation under one static
+ * guard shape. Only keys the shape declares are advertised; `where`,
+ * `orderBy`, `distinct` and the projection keys are built from model
+ * metadata, recursively for nested select/include trees.
+ */
+function addReadWhereSchema(context: ReadSchemaContext, required: string[]): void {
+  const { operation, meta, shape, shapeKeys, properties } = context
+  if (shapeKeys.has('where')) {
+    // where is narrowed by the shape's OWN where tree. findUnique gets a
+    // DEDICATED unique-selector schema (flat unique fields + compound
+    // selector objects, per prisma-guard 1.33) — never the generic filter
+    // schema, which would advertise filter operators on unique fields.
+    if (operation === 'findUnique') {
+      addUniqueWhereSchema(meta, shape.where, properties, required)
+    } else {
+      properties.where = whereSchema(meta, shape.where)
+    }
+  } else if (operation === 'findUnique') {
+    // fully-forced (or absent) unique shape: clients send no where at all;
+    // guard enforces the forced selector server-side.
+  }
+}
+
+function addReadPaginationSchemas(context: ReadSchemaContext): void {
+  const { shape, shapeKeys, properties } = context
   if (shapeKeys.has('take')) {
     // advertise the shape's own bound so clients learn the limit upfront and
     // the SDK rejects violations before the handler runs
@@ -2616,6 +3256,28 @@ export function buildModelAwareArgsSchema(
     }
   }
 
+}
+
+export function buildModelAwareArgsSchema(
+  operation: string,
+  meta: SchemaModelMeta,
+  shape: unknown,
+): OperationSchemaObject {
+  if (!isShapeObject(shape)) {
+    // dynamic (function) shape: broad schema, runtime rejection
+    return buildOperationArgsSchema(operation)
+  }
+  const shapeKeys = new Set(Object.keys(shape))
+  const properties: Record<string, OperationSchemaObject> = {}
+  const required: string[] = []
+
+  addReadWhereSchema({ operation, meta, shape, shapeKeys, properties }, required)
+  addReadOrderingSchemas(meta, shape, shapeKeys, properties)
+  if (operation === 'count' && shapeKeys.has('select')) {
+    properties.select = countSelectionSchema(meta, shape)
+  }
+  addReadProjectionSchemas({ operation, meta, shape, shapeKeys, properties })
+  addReadPaginationSchemas({ operation, meta, shape, shapeKeys, properties })
   const schema: OperationSchemaObject = {
     type: 'object',
     properties,
@@ -2643,6 +3305,20 @@ function nullableUnion(base: OperationSchemaObject): OperationSchemaObject {
   return { anyOf: [base, { type: 'null' }] }
 }
 
+function addDataInputField(
+  meta: SchemaModelMeta,
+  field: SchemaFieldMeta,
+  mode: 'create' | 'update',
+  output: { properties: Record<string, OperationSchemaObject>; required: string[] },
+): void {
+  const { properties, required } = output
+  const base = scalarBaseSchema(meta, field)
+  properties[field.name] = field.isRequired ? base : nullableUnion(base)
+  if (mode === 'create' && field.isRequired && !field.hasDefaultValue) {
+    required.push(field.name)
+  }
+}
+
 function dataInputSchema(
   meta: SchemaModelMeta,
   dataConfig: unknown,
@@ -2654,11 +3330,7 @@ function dataInputSchema(
   if (cfg) {
     for (const field of meta.fields) {
       if (cfg[field.name] !== true) continue
-      const base = scalarBaseSchema(meta, field)
-      properties[field.name] = field.isRequired ? base : nullableUnion(base)
-      if (mode === 'create' && field.isRequired && !field.hasDefaultValue) {
-        required.push(field.name)
-      }
+      addDataInputField(meta, field, mode, { properties, required })
     }
   }
   const node: OperationSchemaObject = {
@@ -2700,6 +3372,34 @@ export type WriteSchemaOperation =
  *    `skipDuplicates`;
  *  - select/include reuse the projection builder.
  */
+type WriteSchemaContext = {
+  operation: WriteSchemaOperation
+  meta: SchemaModelMeta
+  shape: Record<string, unknown>
+  shapeKeys: Set<string>
+  properties: Record<string, OperationSchemaObject>
+  required: string[]
+}
+
+function addWriteWhereSchemas(context: WriteSchemaContext): void {
+  const { operation, meta, shape, shapeKeys, properties, required } = context
+  if (shapeKeys.has('where') && UNIQUE_WHERE_WRITE_OPS.has(operation)) {
+    addUniqueWhereSchema(meta, shape.where, properties, required)
+  }
+  if (shapeKeys.has('where') && FILTER_WHERE_WRITE_OPS.has(operation)) {
+    const node = whereSchema(meta, shape.where)
+    // any client-controlled filter key makes the client state at least one
+    // condition — stricter than guard (which would merge a forced tenant
+    // into `{}` and touch EVERY tenant row): an agent cannot bulk-write a
+    // whole scope by omission. Fully forced filters stay optional.
+    if (scanShapeClientState(shape.where).client) {
+      node.minProperties = 1
+      required.push('where')
+    }
+    properties.where = node
+  }
+}
+
 export function buildModelAwareWriteArgsSchema(
   operation: WriteSchemaOperation,
   meta: SchemaModelMeta,
@@ -2714,31 +3414,7 @@ export function buildModelAwareWriteArgsSchema(
   const required: string[] = []
   const shapeKeys = new Set(Object.keys(shape))
 
-  if (shapeKeys.has('where') && UNIQUE_WHERE_WRITE_OPS.has(operation)) {
-    properties.where = uniqueSelectorWhereSchema(meta, shape.where)
-    const whereNode = properties.where as {
-      required?: string[]
-      anyOf?: unknown[]
-    }
-    if (
-      (whereNode.required && whereNode.required.length > 0) ||
-      whereNode.anyOf
-    ) {
-      required.push('where')
-    }
-  }
-  if (shapeKeys.has('where') && FILTER_WHERE_WRITE_OPS.has(operation)) {
-    const node = whereSchema(meta, shape.where)
-    // any client-controlled filter key makes the client state at least one
-    // condition — stricter than guard (which would merge a forced tenant
-    // into `{}` and touch EVERY tenant row): an agent cannot bulk-write a
-    // whole scope by omission. Fully forced filters stay optional.
-    if (scanShapeClientState(shape.where).client) {
-      node.minProperties = 1
-      required.push('where')
-    }
-    properties.where = node
-  }
+  addWriteWhereSchemas({ operation, meta, shape, shapeKeys, properties, required })
   if (CREATE_DATA_WRITE_OPS.has(operation)) {
     const item = dataInputSchema(meta, shape.data, 'create')
     if (operation === 'create') {

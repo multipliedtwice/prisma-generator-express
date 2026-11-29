@@ -21,9 +21,9 @@ export const PRISMA_BIN = resolve(
   ARTICLE_GUARD_DIR,
   'node_modules/prisma/build/index.js',
 )
-export const GENERATOR_BIN = resolve(HERE, '../../../dist/bin.js')
+const GENERATOR_BIN = resolve(HERE, '../../../dist/bin.js')
 
-export async function waitForBuiltGenerator(
+async function waitForBuiltGenerator(
   timeoutMs = 120_000,
 ): Promise<void> {
   // the consumer metadata test rebuilds `dist` via prepack; a parallel run can

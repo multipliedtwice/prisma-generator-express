@@ -1,9 +1,11 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { runGenerate } from '../../../src/index'
 import { copyFiles } from '../../../src/utils/copyFiles'
+import { resolveImportStyle } from '../../../src/utils/resolveImportStyle'
 import type { GeneratorOptions, DMMF } from '@prisma/generator-helper'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 
 /**
  * Generation-level MCP gates over the REAL onGenerate path (runGenerate):
@@ -127,6 +129,21 @@ afterAll(async () => {
   for (const cleanup of cleanups) await cleanup()
 })
 
+describe('import style configuration', () => {
+  it('reads commented compiler options while retaining quoted comment markers', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'pge-import-style-'))
+    try {
+      await writeFile(
+        resolve(dir, 'tsconfig.json'),
+        '{\n // comment\n "compilerOptions": { "module": "NodeNext", "baseUrl": "https://example.test/\\\"quoted\\\"", }, /* end */\n}',
+      )
+      expect(resolveImportStyle(fakeOptions(dir, {}))).toBe('js')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('mcp generation gates (full runGenerate)', () => {
   it('mcp=false emits zero MCP files and no MCP references anywhere', async () => {
     const dir = await generateInto({ target: 'express' })
@@ -228,6 +245,42 @@ describe('mcp generation gates (full runGenerate)', () => {
     await expect(
       generateInto({ target: 'express', mcp: true, dropGuard: true }),
     ).rejects.toThrow(/mcp=true cannot be combined with dropGuard=true/)
+  })
+
+  it('copies the shared guard policy for every router target', async () => {
+    for (const [target, style, ext] of [
+      ['express', 'none', ''],
+      ['hono', 'js', '.js'],
+      ['fastify', 'ts', '.ts'],
+    ] as const) {
+      const dir = await mkdtemp(resolve(tmpdir(), 'pge-guard-policy-'))
+      try {
+        await copyFiles(fakeOptions(dir, {}), target, style, false)
+        const route = await readFile(resolve(dir, 'routeConfig.ts'), 'utf8')
+        const policy = await readFile(resolve(dir, 'guardPolicy.ts'), 'utf8')
+        expect(route).toContain("from './guardPolicy" + ext + "'")
+        expect(policy).toContain('export function resolveGuardPolicy')
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  it('copies the shared auto-include runtime leaf with both Express templates', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'pge-auto-include-'))
+    try {
+      await copyFiles(fakeOptions(dir, {}), 'express', 'none', false)
+      const files = await listFiles(dir)
+      expect(files).toEqual(expect.arrayContaining([
+        'autoIncludeShared.ts', 'autoIncludeRuntime.ts', 'autoIncludeRuntimeGuarded.ts',
+        'autoIncludePlanner.ts', 'autoIncludePlannerGuarded.ts',
+      ]))
+      for (const file of ['autoIncludeRuntime.ts', 'autoIncludeRuntimeGuarded.ts']) {
+        expect(await readFile(resolve(dir, file), 'utf8')).toContain("from './autoIncludeShared'")
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('copyFiles honours the mcp flag directly (runtime copy gating)', async () => {

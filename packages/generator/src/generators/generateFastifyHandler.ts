@@ -1,7 +1,7 @@
 import type { DMMF } from '@prisma/generator-helper'
 import type { ImportStyle } from '../utils/resolveImportStyle'
 import { importExt } from '../utils/importExt'
-import { OPERATION_METADATA } from '../copy/operationDefinitions'
+import { readOperations, writeOperations } from './routeOperations'
 
 export function generateFastifyHandler(options: {
   model: DMMF.Model
@@ -10,11 +10,8 @@ export function generateFastifyHandler(options: {
   const ext = importExt(options.importStyle)
   const modelName = options.model.name
 
-  const readOps = OPERATION_METADATA.filter((m) => m.kind === 'read')
-  const writeOps = OPERATION_METADATA.filter(
-    (m) =>
-      (m.kind === 'write' || m.kind === 'batch') && m.name !== 'updateEach',
-  )
+  const readOps = readOperations()
+  const writeOps = writeOperations()
 
   const readHandlers = readOps
     .map((meta) => {

@@ -175,6 +175,39 @@ function extractForcedFromWhereConfig(
 ): WhereForced {
   const forced = emptyForced()
 
+  function addObjectForced(key: string, value: Record<string, unknown>): void {
+    const relOps: Record<string, WhereForced> = {}
+    let hasRelOp = false
+
+    for (const [op, opValue] of Object.entries(value)) {
+      if (!ALL_RELATION_OPS.has(op)) continue
+      if (opValue === null) continue
+      if (!isPlainObject(opValue)) continue
+      const nested = extractForcedFromWhereConfig(opValue)
+      if (hasForced(nested)) {
+        relOps[op] = nested
+        hasRelOp = true
+      }
+    }
+
+    if (hasRelOp) {
+      forced.relations[key] = relOps
+      return
+    }
+
+    const forcedOps: Record<string, unknown> = {}
+    let hasForcedOp = false
+    for (const [op, opValue] of Object.entries(value)) {
+      if (isForcedValue(opValue)) {
+        forcedOps[op] = opValue.value
+        hasForcedOp = true
+      }
+    }
+    if (hasForcedOp) {
+      forced.conditions[key] = forcedOps
+    }
+  }
+
   for (const [key, value] of Object.entries(whereConfig)) {
     if (COMBINATOR_KEYS.has(key)) continue
 
@@ -183,38 +216,7 @@ function extractForcedFromWhereConfig(
       continue
     }
 
-    if (isPlainObject(value)) {
-      const relOps: Record<string, WhereForced> = {}
-      let hasRelOp = false
-
-      for (const [op, opValue] of Object.entries(value)) {
-        if (!ALL_RELATION_OPS.has(op)) continue
-        if (opValue === null) continue
-        if (!isPlainObject(opValue)) continue
-        const nested = extractForcedFromWhereConfig(opValue)
-        if (hasForced(nested)) {
-          relOps[op] = nested
-          hasRelOp = true
-        }
-      }
-
-      if (hasRelOp) {
-        forced.relations[key] = relOps
-        continue
-      }
-
-      const forcedOps: Record<string, unknown> = {}
-      let hasForcedOp = false
-      for (const [op, opValue] of Object.entries(value)) {
-        if (isForcedValue(opValue)) {
-          forcedOps[op] = opValue.value
-          hasForcedOp = true
-        }
-      }
-      if (hasForcedOp) {
-        forced.conditions[key] = forcedOps
-      }
-    }
+    if (isPlainObject(value)) addObjectForced(key, value)
   }
 
   return forced
@@ -235,6 +237,49 @@ function extractForcedFromDataConfig(
     forced[key] = value
   }
   return forced
+}
+
+function mergeForcedConditions(result: Record<string, unknown>, forced: WhereForced): Record<string, unknown> {
+  if (Object.keys(forced.conditions).length > 0) {
+    const remaining: Record<string, unknown> = {}
+    function mergeForcedField(field: string, forcedValue: unknown): void {
+      const existing = result[field]
+
+      if (existing === undefined) {
+        remaining[field] = forcedValue
+        return
+      }
+
+      if (isPlainObject(existing) && isPlainObject(forcedValue)) {
+        result[field] = { ...existing, ...forcedValue }
+        return
+      }
+
+      if (isPlainObject(existing) && !isPlainObject(forcedValue)) {
+        result[field] = { ...existing, equals: forcedValue }
+        return
+      }
+
+      if (!isPlainObject(existing) && isPlainObject(forcedValue)) {
+        result[field] = { equals: existing, ...forcedValue }
+        return
+      }
+
+      remaining[field] = forcedValue
+    }
+    for (const [field, forcedValue] of Object.entries(forced.conditions)) {
+      mergeForcedField(field, forcedValue)
+    }
+    if (Object.keys(remaining).length > 0) {
+      if (Object.keys(result).length === 0) {
+        result = remaining
+      } else {
+        result = { AND: [result, remaining] }
+      }
+    }
+  }
+
+  return result
 }
 
 function mergeWhereForced(
@@ -261,44 +306,7 @@ function mergeWhereForced(
     result[relName] = relObj
   }
 
-  if (Object.keys(forced.conditions).length > 0) {
-    const remaining: Record<string, unknown> = {}
-    for (const [field, forcedValue] of Object.entries(forced.conditions)) {
-      const existing = result[field]
-
-      if (existing === undefined) {
-        remaining[field] = forcedValue
-        continue
-      }
-
-      if (isPlainObject(existing) && isPlainObject(forcedValue)) {
-        result[field] = { ...existing, ...forcedValue }
-        continue
-      }
-
-      if (isPlainObject(existing) && !isPlainObject(forcedValue)) {
-        result[field] = { ...existing, equals: forcedValue }
-        continue
-      }
-
-      if (!isPlainObject(existing) && isPlainObject(forcedValue)) {
-        result[field] = { equals: existing, ...forcedValue }
-        continue
-      }
-
-      remaining[field] = forcedValue
-    }
-
-    if (Object.keys(remaining).length > 0) {
-      if (Object.keys(result).length === 0) {
-        result = remaining
-      } else {
-        result = { AND: [result, remaining] }
-      }
-    }
-  }
-
-  return result
+  return mergeForcedConditions(result, forced)
 }
 
 function mergeUniqueWhereForced(
@@ -394,7 +402,7 @@ export async function applyDroppedGuard(
 
   const projection = buildDefaultProjectionBody(resolved)
 
-  if (opKind === 'read' || opKind === 'readUnique') {
+  function applyReadGuard(resolved: Record<string, unknown>): void {
     const isUnique = opKind === 'readUnique'
     const shapeWhere = isPlainObject(resolved.where)
       ? extractForcedFromWhereConfig(resolved.where)
@@ -414,66 +422,76 @@ export async function applyDroppedGuard(
     }
     return
   }
-
+  if (opKind === 'read' || opKind === 'readUnique') {
+    applyReadGuard(resolved)
+    return
+  }
   if (opKind === 'noop') return
 
-  const shapeWhere = isPlainObject(resolved.where)
-    ? extractForcedFromWhereConfig(resolved.where)
-    : emptyForced()
+  function applyWriteGuard(resolved: Record<string, unknown>): void {
+    function prepareForcedWrite() {
+      const shapeWhere = isPlainObject(resolved.where)
+        ? extractForcedFromWhereConfig(resolved.where)
+        : emptyForced()
 
-  const forcedData =
-    opKind === 'create' ||
-    opKind === 'createMany' ||
-    opKind === 'update' ||
-    opKind === 'updateMany'
-      ? isPlainObject(resolved.data)
-        ? extractForcedFromDataConfig(resolved.data)
-        : {}
-      : {}
+      const forcedData =
+        opKind === 'create' ||
+        opKind === 'createMany' ||
+        opKind === 'update' ||
+        opKind === 'updateMany'
+          ? isPlainObject(resolved.data)
+            ? extractForcedFromDataConfig(resolved.data)
+            : {}
+          : {}
 
-  const forcedCreate =
-    opKind === 'upsert' && isPlainObject(resolved.create)
-      ? extractForcedFromDataConfig(resolved.create)
-      : {}
+      const forcedCreate =
+        opKind === 'upsert' && isPlainObject(resolved.create)
+          ? extractForcedFromDataConfig(resolved.create)
+          : {}
 
-  const forcedUpdate =
-    opKind === 'upsert' && isPlainObject(resolved.update)
-      ? extractForcedFromDataConfig(resolved.update)
-      : {}
+      const forcedUpdate =
+        opKind === 'upsert' && isPlainObject(resolved.update)
+          ? extractForcedFromDataConfig(resolved.update)
+          : {}
 
-  const needsBody =
-    projection !== null ||
-    hasForced(shapeWhere) ||
-    Object.keys(forcedData).length > 0 ||
-    Object.keys(forcedCreate).length > 0 ||
-    Object.keys(forcedUpdate).length > 0
+      return { shapeWhere, forcedData, forcedCreate, forcedUpdate }
+    }
+    const { shapeWhere, forcedData, forcedCreate, forcedUpdate } = prepareForcedWrite()
+    const needsBody =
+      projection !== null ||
+      hasForced(shapeWhere) ||
+      Object.keys(forcedData).length > 0 ||
+      Object.keys(forcedCreate).length > 0 ||
+      Object.keys(forcedUpdate).length > 0
 
-  if (!needsBody) return
+    if (!needsBody) return
 
-  const target = targets.writeBody ?? ensureWriteTarget()
+    const target = targets.writeBody ?? ensureWriteTarget()
 
-  if (projection) applyProjectionToTarget(target, projection)
+    if (projection) applyProjectionToTarget(target, projection)
 
-  if (hasForced(shapeWhere)) {
-    const isUnique =
-      opKind === 'update' || opKind === 'delete' || opKind === 'upsert'
-    applyForcedWhere({
-      targetContainer: target,
-      whereKey: 'where',
-      forced: shapeWhere,
-      isUnique,
-    })
+    if (hasForced(shapeWhere)) {
+      const isUnique =
+        opKind === 'update' || opKind === 'delete' || opKind === 'upsert'
+      applyForcedWhere({
+        targetContainer: target,
+        whereKey: 'where',
+        forced: shapeWhere,
+        isUnique,
+      })
+    }
+
+    if (Object.keys(forcedData).length > 0) {
+      target.data = mergeForcedData(target.data, forcedData)
+    }
+
+    if (Object.keys(forcedCreate).length > 0) {
+      target.create = mergeForcedData(target.create, forcedCreate)
+    }
+
+    if (Object.keys(forcedUpdate).length > 0) {
+      target.update = mergeForcedData(target.update, forcedUpdate)
+    }
   }
-
-  if (Object.keys(forcedData).length > 0) {
-    target.data = mergeForcedData(target.data, forcedData)
-  }
-
-  if (Object.keys(forcedCreate).length > 0) {
-    target.create = mergeForcedData(target.create, forcedCreate)
-  }
-
-  if (Object.keys(forcedUpdate).length > 0) {
-    target.update = mergeForcedData(target.update, forcedUpdate)
-  }
+  applyWriteGuard(resolved)
 }

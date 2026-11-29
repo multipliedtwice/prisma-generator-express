@@ -12,20 +12,7 @@ import type { PaginationConfig, PaginationCountSource } from './routeConfig'
 
 export const DISTINCT_COUNT_LIMIT = 100000
 
-export function applyPaginationLimits(
-  query: Record<string, unknown>,
-  config?: PaginationConfig,
-  hasGuardShape?: boolean,
-): Record<string, unknown> {
-  if (!config) return query
-  const result: Record<string, unknown> = { ...query }
-  if (
-    !hasGuardShape &&
-    result.take === undefined &&
-    config.defaultLimit !== undefined
-  ) {
-    result.take = config.defaultLimit
-  }
+function applyMaxLimit(result: Record<string, unknown>, config: PaginationConfig): void {
   if (config.maxLimit !== undefined && result.take !== undefined) {
     const takeNum =
       typeof result.take === 'number' ? result.take : Number(result.take)
@@ -41,6 +28,22 @@ export function applyPaginationLimits(
       result.take = takeNum
     }
   }
+}
+export function applyPaginationLimits(
+  query: Record<string, unknown>,
+  config?: PaginationConfig,
+  hasGuardShape?: boolean,
+): Record<string, unknown> {
+  if (!config) return query
+  const result: Record<string, unknown> = { ...query }
+  if (
+    !hasGuardShape &&
+    result.take === undefined &&
+    config.defaultLimit !== undefined
+  ) {
+    result.take = config.defaultLimit
+  }
+  applyMaxLimit(result, config)
   return result
 }
 

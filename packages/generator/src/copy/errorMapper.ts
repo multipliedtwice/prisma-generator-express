@@ -84,6 +84,92 @@ function isHttpStatus(value: unknown): value is number {
   )
 }
 
+function mapGuardError(e: ErrorShape): HttpError | null {
+  if (e.name === 'ShapeError')
+    return new HttpError(400, e.message || 'Shape validation failed')
+  if (e.name === 'CallerError')
+    return new HttpError(400, e.message || 'Caller validation failed')
+  if (e.name === 'PolicyError')
+    return new HttpError(403, e.message || 'Policy denied')
+  if (e.name === 'ZodError') {
+    const issues = e.issues
+    const message = Array.isArray(issues)
+      ? (issues as Array<{ message?: string }>)
+          .map((i) => i.message ?? '')
+          .filter(Boolean)
+          .join('; ')
+      : e.message || 'Validation failed'
+    return new HttpError(400, message)
+  }
+  return null
+}
+
+function mappedPrismaError(e: ErrorShape, mapped: { status: number; message: string }, isProd: boolean): HttpError {
+  const detail = e.message
+  const shouldStripDetail = isProd && mapped.status >= 500
+  return new HttpError(
+    mapped.status,
+    !shouldStripDetail && detail
+      ? mapped.message + ': ' + detail
+      : mapped.message,
+  )
+}
+
+function mapPrismaCode(e: ErrorShape, isProd: boolean): HttpError | null {
+  if (typeof e.code === 'string') {
+    const code = e.code
+    const mapped = Object.prototype.hasOwnProperty.call(PRISMA_ERROR_MAP, code)
+      ? PRISMA_ERROR_MAP[code]
+      : undefined
+    if (mapped) return mappedPrismaError(e, mapped, isProd)
+    if (e.code.startsWith('P')) {
+      const msg = e.message || 'Database operation failed'
+      console.warn(LOG_PREFIX, 'Unmapped Prisma error code:', e.code, msg)
+      return new HttpError(500, isProd ? 'Internal server error' : msg)
+    }
+  }
+  return null
+}
+
+function mapPrismaEngineError(e: ErrorShape, isProd: boolean): HttpError | null {
+  if (e.name === 'PrismaClientInitializationError') {
+    return new HttpError(
+      503,
+      isProd
+        ? 'Service unavailable'
+        : e.message || 'Database connection failed',
+    )
+  }
+  if (e.name === 'PrismaClientRustPanicError') {
+    return new HttpError(
+      500,
+      isProd
+        ? 'Internal server error'
+        : e.message || 'Internal database engine error',
+    )
+  }
+  if (e.name === 'PrismaClientUnknownRequestError') {
+    return new HttpError(
+      500,
+      isProd
+        ? 'Internal server error'
+        : e.message || 'Unknown database error',
+    )
+  }
+  return null
+}
+
+function mapPrismaName(e: ErrorShape, isProd: boolean): HttpError | null {
+  if (typeof e.name === 'string') {
+    if (e.name === 'PrismaClientValidationError')
+      return new HttpError(400, e.message || 'Invalid query parameters')
+    if (e.name === 'PrismaClientKnownRequestError')
+      return new HttpError(400, e.message || 'Database request error')
+    return mapPrismaEngineError(e, isProd)
+  }
+  return null
+}
+
 export function mapError(error: unknown): HttpError {
   if (error instanceof HttpError) return error
   const e = asErrorShape(error)
@@ -102,70 +188,12 @@ export function mapError(error: unknown): HttpError {
     return new HttpError(duckStatus, detail)
   }
 
-  if (e.name === 'ShapeError')
-    return new HttpError(400, e.message || 'Shape validation failed')
-  if (e.name === 'CallerError')
-    return new HttpError(400, e.message || 'Caller validation failed')
-  if (e.name === 'PolicyError')
-    return new HttpError(403, e.message || 'Policy denied')
-  if (e.name === 'ZodError') {
-    const issues = e.issues
-    const message = Array.isArray(issues)
-      ? (issues as Array<{ message?: string }>)
-          .map((i) => i.message ?? '')
-          .filter(Boolean)
-          .join('; ')
-      : e.message || 'Validation failed'
-    return new HttpError(400, message)
-  }
-  if (typeof e.code === 'string') {
-    const mapped = PRISMA_ERROR_MAP[e.code]
-    if (mapped) {
-      const detail = e.message
-      const shouldStripDetail = isProd && mapped.status >= 500
-      return new HttpError(
-        mapped.status,
-        !shouldStripDetail && detail
-          ? mapped.message + ': ' + detail
-          : mapped.message,
-      )
-    }
-    if (e.code.startsWith('P')) {
-      const msg = e.message || 'Database operation failed'
-      console.warn(LOG_PREFIX, 'Unmapped Prisma error code:', e.code, msg)
-      return new HttpError(500, isProd ? 'Internal server error' : msg)
-    }
-  }
-  if (typeof e.name === 'string') {
-    if (e.name === 'PrismaClientValidationError')
-      return new HttpError(400, e.message || 'Invalid query parameters')
-    if (e.name === 'PrismaClientKnownRequestError')
-      return new HttpError(400, e.message || 'Database request error')
-    if (e.name === 'PrismaClientInitializationError') {
-      return new HttpError(
-        503,
-        isProd
-          ? 'Service unavailable'
-          : e.message || 'Database connection failed',
-      )
-    }
-    if (e.name === 'PrismaClientRustPanicError') {
-      return new HttpError(
-        500,
-        isProd
-          ? 'Internal server error'
-          : e.message || 'Internal database engine error',
-      )
-    }
-    if (e.name === 'PrismaClientUnknownRequestError') {
-      return new HttpError(
-        500,
-        isProd
-          ? 'Internal server error'
-          : e.message || 'Unknown database error',
-      )
-    }
-  }
+  const mapGuardErrorResult = mapGuardError(e)
+  if (mapGuardErrorResult) return mapGuardErrorResult
+  const mapPrismaCodeResult = mapPrismaCode(e, isProd)
+  if (mapPrismaCodeResult) return mapPrismaCodeResult
+  const mapPrismaNameResult = mapPrismaName(e, isProd)
+  if (mapPrismaNameResult) return mapPrismaNameResult
   const msg = error instanceof Error ? error.message : String(error)
   console.error(LOG_PREFIX, 'Unhandled error:', error)
   return new HttpError(

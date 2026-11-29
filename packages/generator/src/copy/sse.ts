@@ -281,6 +281,22 @@ function isStopResult(value: unknown): value is ProgressiveStopResult<unknown> {
   )
 }
 
+function applyProgressivePatches(
+  res: SseWritable,
+  accumulated: Record<string, unknown>,
+  result: unknown,
+): void {
+  const patches = Array.isArray(result) ? result : result ? [result] : []
+  for (const patch of patches) {
+    if (!patch || typeof patch !== 'object') continue
+    const p = patch as ProgressivePatch
+    if (typeof p.key !== 'string') continue
+    if (!('value' in p)) continue
+    const applied = setByPath(accumulated, p.key, p.value)
+    if (applied) sendSSEField(res, p.key, p.value)
+  }
+}
+
 export interface RunProgressiveOptions {
   req: EventEmitterLike
   res: SseWritable
@@ -329,15 +345,7 @@ export async function runProgressiveEndpoint(
           return
         }
 
-        const patches = Array.isArray(result) ? result : result ? [result] : []
-        for (const patch of patches) {
-          if (!patch || typeof patch !== 'object') continue
-          const p = patch as ProgressivePatch
-          if (typeof p.key !== 'string') continue
-          if (!('value' in p)) continue
-          const applied = setByPath(accumulated, p.key, p.value)
-          if (applied) sendSSEField(res, p.key, p.value)
-        }
+        applyProgressivePatches(res, accumulated, result)
         sendSSEProgress(res, stageName, i + 1, stages.length)
       }
       if (res.writableEnded || res.destroyed) return

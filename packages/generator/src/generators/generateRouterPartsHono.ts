@@ -1,3 +1,4 @@
+import { opKindFor, readOperations, writeOperations } from './routeOperations'
 import type { DMMF } from '@prisma/generator-helper'
 import { generateRouteConfigType } from './generateRouteConfigType'
 import type { ImportStyle } from '../utils/resolveImportStyle'
@@ -5,40 +6,6 @@ import { importExt } from '../utils/importExt'
 import type { WriteStrategy } from '../constants'
 import { modelPathSegment, type PathCase } from '../utils/pathCasing'
 import { OPERATION_METADATA } from '../copy/operationDefinitions'
-
-function opKindFor(opName: string): string {
-  switch (opName) {
-    case 'findUnique':
-    case 'findUniqueOrThrow':
-      return 'readUnique'
-    case 'findMany':
-    case 'findFirst':
-    case 'findFirstOrThrow':
-    case 'findManyPaginated':
-    case 'count':
-    case 'aggregate':
-    case 'groupBy':
-      return 'read'
-    case 'create':
-      return 'create'
-    case 'createMany':
-    case 'createManyAndReturn':
-      return 'createMany'
-    case 'update':
-      return 'update'
-    case 'updateMany':
-    case 'updateManyAndReturn':
-      return 'updateMany'
-    case 'upsert':
-      return 'upsert'
-    case 'delete':
-      return 'delete'
-    case 'deleteMany':
-      return 'deleteMany'
-    default:
-      return 'noop'
-  }
-}
 
 /**
  * The phase 9 static assembly boundary, emitted side: one named factory per
@@ -78,10 +45,8 @@ export function generateHonoRouterParts({
     (m) => `  ${modelName}${cap(m.name)},`,
   ).join('\n')
 
-  const readOps = OPERATION_METADATA.filter((m) => m.kind === 'read')
-  const writeOps = OPERATION_METADATA.filter(
-    (m) => m.kind === 'write' || m.kind === 'batch',
-  ).filter((m) => m.name !== 'updateEach')
+  const readOps = readOperations()
+  const writeOps = writeOperations()
 
   const pathExpr = (suffix: string) =>
     !suffix ? `setup.basePath || '/'` : `\`\${setup.basePath}${suffix}\``

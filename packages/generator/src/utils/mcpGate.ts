@@ -69,26 +69,33 @@ export function compareSemver(a: string, b: string): number {
   for (let i = 0; i < 3; i++) {
     if (va.core[i] !== vb.core[i]) return va.core[i] - vb.core[i]
   }
+  return comparePrerelease(va.pre, vb.pre)
+}
+
+function comparePrerelease(a: string[], b: string[]): number {
   // no prerelease > any prerelease
-  if (va.pre.length === 0 && vb.pre.length === 0) return 0
-  if (va.pre.length === 0) return 1
-  if (vb.pre.length === 0) return -1
-  const len = Math.max(va.pre.length, vb.pre.length)
+  if (a.length === 0 && b.length === 0) return 0
+  if (a.length === 0) return 1
+  if (b.length === 0) return -1
+  const len = Math.max(a.length, b.length)
   for (let i = 0; i < len; i++) {
-    const x = va.pre[i]
-    const y = vb.pre[i]
+    const x = a[i]
+    const y = b[i]
     if (x === undefined) return -1 // shorter set is lower
     if (y === undefined) return 1
-    const xn = /^\d+$/.test(x)
-    const yn = /^\d+$/.test(y)
-    if (xn && yn) {
-      if (Number(x) !== Number(y)) return Number(x) - Number(y)
-    } else if (xn)
-      return -1 // numeric identifiers are lower
-    else if (yn) return 1
-    else if (x !== y) return x < y ? -1 : 1
+    const comparison = comparePrereleaseIdentifier(x, y)
+    if (comparison !== 0) return comparison
   }
   return 0
+}
+
+function comparePrereleaseIdentifier(x: string, y: string): number {
+  const xn = /^\d+$/.test(x)
+  const yn = /^\d+$/.test(y)
+  if (xn && yn) return Number(x) !== Number(y) ? Number(x) - Number(y) : 0
+  if (xn) return -1
+  if (yn) return 1
+  return x === y ? 0 : x < y ? -1 : 1
 }
 
 /**

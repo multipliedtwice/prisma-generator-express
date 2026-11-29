@@ -45,19 +45,6 @@ export function fakeAuthInfo(overrides: Partial<AuthInfo> = {}): AuthInfo {
   } as AuthInfo
 }
 
-export function recordingCore(ops: { calls: unknown[] } = { calls: [] }): {
-  core: (ctx: unknown) => Promise<unknown>
-  calls: unknown[]
-} {
-  return {
-    core: async (ctx: unknown) => {
-      ops.calls.push(ctx)
-      return [{ id: 'row-1', site_id: 'tenant-a' }]
-    },
-    calls: ops.calls,
-  }
-}
-
 import type { SchemaModelMeta } from '../../../src/copy/operationSchemas'
 import type { SchemaFieldMeta } from '../../../src/copy/operationSchemas'
 

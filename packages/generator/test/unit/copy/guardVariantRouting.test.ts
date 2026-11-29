@@ -83,6 +83,22 @@ describe('resolveGuardVariantKey', () => {
     ).toEqual({ ok: true, key: 'users/:id' })
   })
 
+  it('does not match an empty parameter segment', () => {
+    expect(
+      resolveGuardVariantKey({
+        kind: 'named',
+        keys: ['org/:id'],
+        caller: 'org/',
+        reservedKeys,
+      }),
+    ).toEqual({
+      ok: false,
+      code: 'unknown-caller',
+      caller: 'org/',
+      keys: ['org/:id'],
+    })
+  })
+
   it('reports all ambiguous parameterized matches', () => {
     expect(
       resolveGuardVariantKey({

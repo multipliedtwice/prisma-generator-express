@@ -74,26 +74,10 @@ function hasCountKey(value: unknown): boolean {
   return '_count' in value
 }
 
-function hasWhereLikeRelationReference(
+export function hasOrderOrCursorRelationReference(
   args: Record<string, unknown>,
   model: ModelRelationMap,
 ): boolean {
-  const hasRelationKeysInObj = (obj: unknown): boolean => {
-    if (!isPlainObject(obj)) return false
-    for (const key of Object.keys(obj)) {
-      if (model.relations[key]) return true
-      if (key === 'AND' || key === 'OR' || key === 'NOT') {
-        const sub = obj[key]
-        if (Array.isArray(sub)) {
-          for (const item of sub) if (hasRelationKeysInObj(item)) return true
-        } else if (hasRelationKeysInObj(sub)) {
-          return true
-        }
-      }
-    }
-    return false
-  }
-
   const anyOrderByHasRelation = (v: unknown): boolean => {
     const list = Array.isArray(v) ? v : [v]
     for (const ob of list) {
@@ -103,7 +87,6 @@ function hasWhereLikeRelationReference(
     return false
   }
 
-  if (hasRelationKeysInObj(args.where)) return true
   if (args.orderBy && anyOrderByHasRelation(args.orderBy)) return true
   if (isPlainObject(args.cursor)) {
     for (const key of Object.keys(args.cursor)) {
@@ -111,6 +94,30 @@ function hasWhereLikeRelationReference(
     }
   }
   return false
+}
+export function hasWhereLikeRelationReference(
+  args: Record<string, unknown>,
+  model: ModelRelationMap,
+): boolean {
+  function hasRelationInLogicalBranch(sub: unknown): boolean {
+    if (!Array.isArray(sub)) return hasRelationKeysInObj(sub)
+    for (const item of sub) if (hasRelationKeysInObj(item)) return true
+    return false
+  }
+  const hasRelationKeysInObj = (obj: unknown): boolean => {
+    if (!isPlainObject(obj)) return false
+    for (const key of Object.keys(obj)) {
+      if (model.relations[key]) return true
+      if (key === 'AND' || key === 'OR' || key === 'NOT') {
+        const sub = obj[key]
+        if (hasRelationInLogicalBranch(sub)) return true
+      }
+    }
+    return false
+  }
+
+  if (hasRelationKeysInObj(args.where)) return true
+  return hasOrderOrCursorRelationReference(args, model)
 }
 
 type WalkContext = {
@@ -126,6 +133,22 @@ type WalkResult = {
   projectionAfterStrip?: Record<string, unknown>
 }
 
+export function relationLinkIssue(relation: ModelRelationField): WalkResult | null {
+  if (
+    relation.parentLinkFields.length === 0 ||
+    relation.childLinkFields.length === 0
+  ) {
+    return {
+      unsupportedReason: 'ambiguous relation metadata for ' + relation.name,
+    }
+  }
+  if (relation.parentLinkFields.length !== relation.childLinkFields.length) {
+    return {
+      unsupportedReason: 'mismatched link field counts for ' + relation.name,
+    }
+  }
+  return null
+}
 function walk(
   ctx: WalkContext,
   modelName: string,
@@ -153,91 +176,100 @@ function walk(
   const include = parentArgs.include
   const omit = parentArgs.omit
 
-  if (isPlainObject(select) && isPlainObject(include)) {
-    return { unsupportedReason: 'select+include at same level' }
-  }
-  if (isPlainObject(select) && isPlainObject(omit)) {
-    return { unsupportedReason: 'select+omit at same level' }
-  }
-  if (hasCountKey(select) || hasCountKey(include)) {
-    return { unsupportedReason: '_count not supported in MVP' }
-  }
-  if (hasWhereLikeRelationReference(parentArgs, model)) {
-    return {
-      unsupportedReason:
-        'relation used in where/orderBy/cursor is not supported in MVP',
+  function validateProjectionRequest(): WalkResult | null {
+    if (isPlainObject(select) && isPlainObject(include)) {
+      return { unsupportedReason: 'select+include at same level' }
     }
-  }
-
-  const projection = isPlainObject(select)
-    ? select
-    : isPlainObject(include)
-      ? include
-      : null
-  if (!projection) {
-    return {}
-  }
-
-  const isSelectMode = isPlainObject(select)
-  const localOmit = isPlainObject(omit) ? omit : null
-  const updatedProjection: Record<string, unknown> = {}
-
-  const relationBranches: Array<{ name: string; value: unknown }> = []
-
-  for (const [key, value] of Object.entries(projection)) {
-    if (model.relations[key]) {
-      if (value === false || value === null || value === undefined) {
-        if (isSelectMode) {
-          updatedProjection[key] = value
-        }
-        continue
+    if (isPlainObject(select) && isPlainObject(omit)) {
+      return { unsupportedReason: 'select+omit at same level' }
+    }
+    if (hasCountKey(select) || hasCountKey(include)) {
+      return { unsupportedReason: '_count not supported in MVP' }
+    }
+    if (hasWhereLikeRelationReference(parentArgs, model)) {
+      return {
+        unsupportedReason:
+          'relation used in where/orderBy/cursor is not supported in MVP',
       }
-      relationBranches.push({ name: key, value })
-    } else {
-      updatedProjection[key] = value
     }
-  }
 
+    return null
+  }
+  const projectionFailure = validateProjectionRequest()
+  if (projectionFailure) return projectionFailure
+  function prepareProjection() {
+    const projection = isPlainObject(select)
+      ? select
+      : isPlainObject(include)
+        ? include
+        : null
+    if (!projection) {
+      return null
+    }
+
+    const isSelectMode = isPlainObject(select)
+    const localOmit = isPlainObject(omit) ? omit : null
+    return { projection, isSelectMode, localOmit }
+  }
+  const prepared = prepareProjection()
+  if (!prepared) return {}
+  const { projection, isSelectMode, localOmit } = prepared
+  function splitProjection(projection: Record<string, unknown>) {
+    const updatedProjection: Record<string, unknown> = {}
+
+    const relationBranches: Array<{ name: string; value: unknown }> = []
+
+    for (const [key, value] of Object.entries(projection)) {
+      if (model.relations[key]) {
+        if (value === false || value === null || value === undefined) {
+          if (isSelectMode) {
+            updatedProjection[key] = value
+          }
+          continue
+        }
+        relationBranches.push({ name: key, value })
+      } else {
+        updatedProjection[key] = value
+      }
+    }
+
+    return { updatedProjection, relationBranches }
+  }
+  const { updatedProjection, relationBranches } = splitProjection(projection)
   if (relationBranches.length === 0) {
     return {
       projectionAfterStrip: isSelectMode ? updatedProjection : undefined,
     }
   }
 
-  for (const branch of relationBranches) {
+  function planRelation(branch: { name: string; value: unknown }, projection: Record<string, unknown>): WalkResult | null {
     if (ctx.stages.length >= ctx.maxStages) {
       return { unsupportedReason: 'stages reached maxStages=' + ctx.maxStages }
     }
 
     const relation = model.relations[branch.name]
 
-    if (relation.direction === 'implicitM2M') {
-      return { unsupportedReason: 'implicit many-to-many not supported in MVP' }
-    }
-    if (
-      relation.parentLinkFields.length === 0 ||
-      relation.childLinkFields.length === 0
-    ) {
-      return {
-        unsupportedReason: 'ambiguous relation metadata for ' + relation.name,
+    function validateRelationMetadata(): WalkResult | null {
+      if (relation.direction === 'implicitM2M') {
+        return { unsupportedReason: 'implicit many-to-many not supported in MVP' }
       }
-    }
-    if (relation.parentLinkFields.length !== relation.childLinkFields.length) {
-      return {
-        unsupportedReason: 'mismatched link field counts for ' + relation.name,
+      const linkIssue = relationLinkIssue(relation)
+      if (linkIssue) return linkIssue
+      if (!ctx.models[relation.type]) {
+        return {
+          unsupportedReason:
+            'target model ' +
+            relation.type +
+            ' not in relation metadata for ' +
+            (parentPath ? parentPath + '.' : '') +
+            branch.name,
+        }
       }
-    }
-    if (!ctx.models[relation.type]) {
-      return {
-        unsupportedReason:
-          'target model ' +
-          relation.type +
-          ' not in relation metadata for ' +
-          (parentPath ? parentPath + '.' : '') +
-          branch.name,
-      }
-    }
 
+      return null
+    }
+    const metadataFailure = validateRelationMetadata()
+    if (metadataFailure) return metadataFailure
     if (branch.value !== true && !isPlainObject(branch.value)) {
       return {
         unsupportedReason:
@@ -247,54 +279,67 @@ function walk(
       }
     }
 
-    for (const linkField of relation.parentLinkFields) {
-      if (localOmit && localOmit[linkField] === true) {
-        const where = parentPath ? parentPath + '.' : 'root.'
-        return {
-          unsupportedReason:
-            'required parent link field omitted: ' + where + linkField,
+    function validateParentLinks(): WalkResult | null {
+      for (const linkField of relation.parentLinkFields) {
+        if (localOmit && localOmit[linkField] === true) {
+          const where = parentPath ? parentPath + '.' : 'root.'
+          return {
+            unsupportedReason:
+              'required parent link field omitted: ' + where + linkField,
+          }
         }
       }
-    }
 
-    for (const linkField of relation.parentLinkFields) {
-      if (isSelectMode && !isPubliclySelected(projection, linkField)) {
-        updatedProjection[linkField] = true
-        const fullPath = parentPath ? parentPath + '.' + linkField : linkField
-        ctx.internalFieldPaths.push(fullPath)
+      return null
+    }
+    const linkFailure = validateParentLinks()
+    if (linkFailure) return linkFailure
+    function includeParentLinks(): void {
+      for (const linkField of relation.parentLinkFields) {
+        if (isSelectMode && !isPubliclySelected(projection, linkField)) {
+          updatedProjection[linkField] = true
+          const fullPath = parentPath ? parentPath + '.' + linkField : linkField
+          ctx.internalFieldPaths.push(fullPath)
+        }
       }
-    }
 
+    }
+    includeParentLinks()
     const relationArgs: Record<string, unknown> =
       branch.value === true ? {} : branch.value
 
-    const allowedArgs = relation.isList
-      ? ALLOWED_TO_MANY_ARGS
-      : ALLOWED_TO_ONE_ARGS
-    for (const key of Object.keys(relationArgs)) {
-      if (!allowedArgs.has(key)) {
-        return {
-          unsupportedReason:
-            'unsupported arg "' +
-            key +
-            '" for ' +
-            (relation.isList ? 'to-many' : 'to-one') +
-            ' relation ' +
-            relation.name,
+    function validateRelationArgs(): WalkResult | null {
+      const allowedArgs = relation.isList
+        ? ALLOWED_TO_MANY_ARGS
+        : ALLOWED_TO_ONE_ARGS
+      for (const key of Object.keys(relationArgs)) {
+        if (!allowedArgs.has(key)) {
+          return {
+            unsupportedReason:
+              'unsupported arg "' +
+              key +
+              '" for ' +
+              (relation.isList ? 'to-many' : 'to-one') +
+              ' relation ' +
+              relation.name,
+          }
         }
       }
-    }
 
-    const targetModel = ctx.models[relation.type]
-    if (hasWhereLikeRelationReference(relationArgs, targetModel)) {
-      return {
-        unsupportedReason:
-          'nested relation used in where/orderBy/cursor for ' +
-          relation.name +
-          ' is not supported in MVP',
+      const targetModel = ctx.models[relation.type]
+      if (hasWhereLikeRelationReference(relationArgs, targetModel)) {
+        return {
+          unsupportedReason:
+            'nested relation used in where/orderBy/cursor for ' +
+            relation.name +
+            ' is not supported in MVP',
+        }
       }
-    }
 
+      return null
+    }
+    const argsFailure = validateRelationArgs()
+    if (argsFailure) return argsFailure
     const relationPath = parentPath
       ? parentPath + '.' + branch.name
       : branch.name
@@ -312,30 +357,39 @@ function walk(
       depth: depth + 1,
     })
 
-    const hasNestedProjection =
-      isPlainObject(relationArgs.select) ||
-      isPlainObject(relationArgs.include) ||
-      isPlainObject(relationArgs.omit)
+    function planNestedProjection(): WalkResult | null {
+      const hasNestedProjection =
+        isPlainObject(relationArgs.select) ||
+        isPlainObject(relationArgs.include) ||
+        isPlainObject(relationArgs.omit)
 
-    if (hasNestedProjection) {
-      const nested = walk(
-        ctx,
-        relation.type,
-        relationPath,
-        relationArgs,
-        depth + 1,
-      )
-      if (nested.unsupportedReason) return nested
+      if (hasNestedProjection) {
+        const nested = walk(
+          ctx,
+          relation.type,
+          relationPath,
+          relationArgs,
+          depth + 1,
+        )
+        if (nested.unsupportedReason) return nested
 
-      if (nested.projectionAfterStrip) {
-        ctx.stages[stageIndex].stageArgs.select = nested.projectionAfterStrip
+        if (nested.projectionAfterStrip) {
+          ctx.stages[stageIndex].stageArgs.select = nested.projectionAfterStrip
+        }
+        if (isPlainObject(relationArgs.omit)) {
+          ctx.stages[stageIndex].stageArgs.omit = relationArgs.omit
+        }
       }
-      if (isPlainObject(relationArgs.omit)) {
-        ctx.stages[stageIndex].stageArgs.omit = relationArgs.omit
-      }
+      return null
     }
+    const nestedFailure = planNestedProjection()
+    if (nestedFailure) return nestedFailure
+    return null
   }
-
+  for (const branch of relationBranches) {
+    const failure = planRelation(branch, projection)
+    if (failure) return failure
+  }
   return { projectionAfterStrip: isSelectMode ? updatedProjection : undefined }
 }
 

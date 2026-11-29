@@ -242,7 +242,7 @@ describe('the emitted router keeps the 1.64.1 runtime shape', () => {
   })
 
   it('runs operation hooks before settling the guard, as 1.64.1 did', () => {
-    const body = parts.slice(parts.indexOf('export function createReadRoute'))
+    const body = parts.slice(parts.indexOf('function createParsedRoute'), parts.indexOf('export function createReadRoute'))
     const hooks = body.indexOf('input.opConfig.operationBefore')
     const legacy = body.indexOf('if (!input.settleBeforeHooks) settleGuard(c)')
 
@@ -259,10 +259,11 @@ describe('the emitted router keeps the 1.64.1 runtime shape', () => {
     // Phase S moved the branch into the shared pipeline stage; the router still
     // forwards its own `validateResolvedShapes` control, and resolves nothing
     // itself.
-    const middleware = parts.slice(
-      parts.indexOf('export function createShapeMiddleware'),
-      parts.indexOf('export function createSettleGuard'),
-    )
+    const shapeStart = parts.indexOf('\nfunction createShapeMiddleware')
+    const settleStart = parts.indexOf('\nfunction createSettleGuard')
+    expect(shapeStart).toBeGreaterThanOrEqual(0)
+    expect(settleStart).toBeGreaterThan(shapeStart)
+    const middleware = parts.slice(shapeStart, settleStart)
     expect(middleware).toContain('resolveGuardPolicy(')
     expect(middleware).toContain('validateResolvedShapes:')
     expect(middleware).not.toContain('resolveGuardShapeOnce')

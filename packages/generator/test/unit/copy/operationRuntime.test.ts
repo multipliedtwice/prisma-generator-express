@@ -114,6 +114,21 @@ describe('transformResult', () => {
     })
   })
 
+  it('preserves an own __proto__ field when another value is transformed', () => {
+    const input: Record<string, unknown> = JSON.parse('{"__proto__":{"label":"kept"},"id":1}')
+    input.id = 1n
+    const result = transformResult(input)
+    if (!result || typeof result !== 'object') throw new Error('Expected an object')
+
+    expect(result).not.toBe(input)
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype)
+    expect(Object.hasOwn(result, '__proto__')).toBe(true)
+    expect(JSON.stringify(result)).toBe('{"__proto__":{"label":"kept"},"id":"1"}')
+    expect(Object.hasOwn(input, '__proto__')).toBe(true)
+    expect(input.id).toBe(1n)
+    expect(Object.getPrototypeOf(input)).toBe(Object.prototype)
+  })
+
   it('preserves references when no transformation is needed', () => {
     const input = { nested: { value: 1 }, items: ['a', true] }
 

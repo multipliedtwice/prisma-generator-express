@@ -1,4 +1,5 @@
 import { isPlainObject } from './misc'
+import { hasWhereLikeRelationReference, hasOrderOrCursorRelationReference, relationLinkIssue } from './autoIncludePlanner'
 import type { ModelRelationField, ModelRelationMap } from './autoIncludePlanner'
 
 export type GuardedAutoIncludeStage = {
@@ -60,79 +61,18 @@ function projectionHasCount(node: Record<string, unknown>): boolean {
   )
 }
 
-function rootHasRelationRefInFilter(
-  args: Record<string, unknown>,
-  model: ModelRelationMap,
-): boolean {
-  const walkWhere = (obj: unknown): boolean => {
-    if (!isPlainObject(obj)) return false
-    for (const key of Object.keys(obj)) {
-      if (model.relations[key]) return true
-      if (key === 'AND' || key === 'OR' || key === 'NOT') {
-        const sub = obj[key]
-        if (Array.isArray(sub)) {
-          for (const item of sub) if (walkWhere(item)) return true
-        } else if (walkWhere(sub)) {
-          return true
-        }
-      }
-    }
-    return false
-  }
-
-  const orderByHas = (v: unknown): boolean => {
-    const list = Array.isArray(v) ? v : [v]
-    for (const ob of list) {
-      if (!isPlainObject(ob)) continue
-      for (const key of Object.keys(ob)) if (model.relations[key]) return true
-    }
-    return false
-  }
-
-  if (walkWhere(args.where)) return true
-  if (args.orderBy && orderByHas(args.orderBy)) return true
-  if (isPlainObject(args.cursor)) {
-    for (const key of Object.keys(args.cursor)) {
-      if (model.relations[key]) return true
-    }
-  }
+function logicalBranchMentionsField(sub: unknown, fieldName: string): boolean {
+  if (!Array.isArray(sub)) return whereMentionsField(sub, fieldName)
+  for (const item of sub) if (whereMentionsField(item, fieldName)) return true
   return false
 }
-
-function stageHasBlockedRelationRef(
-  args: Record<string, unknown>,
-  model: ModelRelationMap,
-): boolean {
-  const orderByHas = (v: unknown): boolean => {
-    const list = Array.isArray(v) ? v : [v]
-    for (const ob of list) {
-      if (!isPlainObject(ob)) continue
-      for (const key of Object.keys(ob)) if (model.relations[key]) return true
-    }
-    return false
-  }
-
-  if (args.orderBy && orderByHas(args.orderBy)) return true
-  if (isPlainObject(args.cursor)) {
-    for (const key of Object.keys(args.cursor)) {
-      if (model.relations[key]) return true
-    }
-  }
-  return false
-}
-
 function whereMentionsField(where: unknown, fieldName: string): boolean {
   if (!isPlainObject(where)) return false
   for (const key of Object.keys(where)) {
     if (key === fieldName) return true
     if (key === 'AND' || key === 'OR' || key === 'NOT') {
       const sub = where[key]
-      if (Array.isArray(sub)) {
-        for (const item of sub)
-          if (whereMentionsField(item, fieldName)) return true
-      } else if (whereMentionsField(sub, fieldName)) {
-        return true
-      }
+      if (logicalBranchMentionsField(sub, fieldName)) return true
     }
   }
   return false
@@ -186,42 +126,47 @@ function walkRoot(
     }
   }
 
-  const bodyIncludeOmit = rejectIncludeOrOmit(parentBody, 'root body')
-  if (bodyIncludeOmit) return { unsupportedReason: bodyIncludeOmit }
-  const shapeIncludeOmit = rejectIncludeOrOmit(parentShape, 'root shape')
-  if (shapeIncludeOmit) return { unsupportedReason: shapeIncludeOmit }
+  function validateRoot(): WalkResult | null {
+    const bodyIncludeOmit = rejectIncludeOrOmit(parentBody, 'root body')
+    if (bodyIncludeOmit) return { unsupportedReason: bodyIncludeOmit }
+    const shapeIncludeOmit = rejectIncludeOrOmit(parentShape, 'root shape')
+    if (shapeIncludeOmit) return { unsupportedReason: shapeIncludeOmit }
 
-  if (projectionHasCount(parentBody)) {
-    return {
-      unsupportedReason: '_count in root body not supported in guarded MVP',
+    if (projectionHasCount(parentBody)) {
+      return {
+        unsupportedReason: '_count in root body not supported in guarded MVP',
+      }
     }
-  }
-  if (projectionHasCount(parentShape)) {
-    return {
-      unsupportedReason: '_count in root shape not supported in guarded MVP',
+    if (projectionHasCount(parentShape)) {
+      return {
+        unsupportedReason: '_count in root shape not supported in guarded MVP',
+      }
     }
-  }
 
-  if (isRejectableWhere(parentBody.where)) {
-    return { unsupportedReason: 'root body where must be a plain object' }
-  }
-  if (isRejectableWhere(parentShape.where)) {
-    return { unsupportedReason: 'root shape where must be a plain object' }
-  }
-
-  if (rootHasRelationRefInFilter(parentBody, model)) {
-    return {
-      unsupportedReason:
-        'root body where/orderBy/cursor relation ref not supported',
+    if (isRejectableWhere(parentBody.where)) {
+      return { unsupportedReason: 'root body where must be a plain object' }
     }
-  }
-  if (rootHasRelationRefInFilter(parentShape, model)) {
-    return {
-      unsupportedReason:
-        'root shape where/orderBy/cursor relation ref not supported',
+    if (isRejectableWhere(parentShape.where)) {
+      return { unsupportedReason: 'root shape where must be a plain object' }
     }
-  }
 
+    if (hasWhereLikeRelationReference(parentBody, model)) {
+      return {
+        unsupportedReason:
+          'root body where/orderBy/cursor relation ref not supported',
+      }
+    }
+    if (hasWhereLikeRelationReference(parentShape, model)) {
+      return {
+        unsupportedReason:
+          'root shape where/orderBy/cursor relation ref not supported',
+      }
+    }
+
+    return null
+  }
+  const rootFailure = validateRoot()
+  if (rootFailure) return rootFailure
   const bodySelect = parentBody.select
   const shapeSelect = parentShape.select
 
@@ -241,79 +186,82 @@ function walkRoot(
     shapeValue: unknown
   }> = []
 
-  for (const [key, value] of Object.entries(bodyProjection)) {
-    if (model.relations[key]) {
-      if (value === false || value === null || value === undefined) {
+  function collectRootProjection(bodyProjection: Record<string, unknown>, shapeProjection: Record<string, unknown>): WalkResult | null {
+    function collectRootEntry(key: string, value: unknown): WalkResult | null {
+      if (model.relations[key]) {
+        if (value === false || value === null || value === undefined) {
+          updatedBodyProjection[key] = value
+          if (key in shapeProjection) {
+            updatedShapeProjection[key] = shapeProjection[key]
+          }
+          return null
+        }
+        const shapeBranch = shapeProjection[key]
+        if (shapeBranch === undefined) {
+          return {
+            unsupportedReason:
+              'body projects relation "' +
+              key +
+              '" not present in guard shape at root',
+          }
+        }
+        relationBranches.push({
+          name: key,
+          bodyValue: value,
+          shapeValue: shapeBranch,
+        })
+      } else {
         updatedBodyProjection[key] = value
         if (key in shapeProjection) {
           updatedShapeProjection[key] = shapeProjection[key]
         }
-        continue
       }
-      const shapeBranch = shapeProjection[key]
-      if (shapeBranch === undefined) {
-        return {
-          unsupportedReason:
-            'body projects relation "' +
-            key +
-            '" not present in guard shape at root',
-        }
-      }
-      relationBranches.push({
-        name: key,
-        bodyValue: value,
-        shapeValue: shapeBranch,
-      })
-    } else {
-      updatedBodyProjection[key] = value
-      if (key in shapeProjection) {
-        updatedShapeProjection[key] = shapeProjection[key]
-      }
+      return null
     }
+    for (const [key, value] of Object.entries(bodyProjection)) {
+      const failure = collectRootEntry(key, value)
+      if (failure) return failure
+    }
+    return null
   }
-
-  for (const branch of relationBranches) {
+  const projectionFailure = collectRootProjection(bodyProjection, shapeProjection)
+  if (projectionFailure) return projectionFailure
+  function planGuardedRelation(branch: { name: string; bodyValue: unknown; shapeValue: unknown }): WalkResult | null {
     if (ctx.stages.length >= ctx.maxStages) {
       return { unsupportedReason: 'stages reached maxStages=' + ctx.maxStages }
     }
 
     const relation = model.relations[branch.name]
 
-    if (relation.direction === 'implicitM2M') {
-      return {
-        unsupportedReason: 'implicit many-to-many not supported in guarded MVP',
+    function validateGuardedRelationMetadata(): WalkResult | null {
+      if (relation.direction === 'implicitM2M') {
+        return {
+          unsupportedReason: 'implicit many-to-many not supported in guarded MVP',
+        }
       }
-    }
-    if (
-      relation.parentLinkFields.length === 0 ||
-      relation.childLinkFields.length === 0
-    ) {
-      return {
-        unsupportedReason: 'ambiguous relation metadata for ' + relation.name,
+      const linkIssue = relationLinkIssue(relation)
+      if (linkIssue) return linkIssue
+      if (relation.parentLinkFields.length !== 1) {
+        return {
+          unsupportedReason:
+            'composite link fields not supported for guarded stage ' +
+            relation.name,
+        }
       }
-    }
-    if (relation.parentLinkFields.length !== relation.childLinkFields.length) {
-      return {
-        unsupportedReason: 'mismatched link field counts for ' + relation.name,
+      if (!ctx.models[relation.type]) {
+        return {
+          unsupportedReason:
+            'target model ' +
+            relation.type +
+            ' not in relation metadata for ' +
+            branch.name,
+        }
       }
-    }
-    if (relation.parentLinkFields.length !== 1) {
-      return {
-        unsupportedReason:
-          'composite link fields not supported for guarded stage ' +
-          relation.name,
-      }
-    }
-    if (!ctx.models[relation.type]) {
-      return {
-        unsupportedReason:
-          'target model ' +
-          relation.type +
-          ' not in relation metadata for ' +
-          branch.name,
-      }
-    }
 
+      return null
+    }
+    const metadataFailure = validateGuardedRelationMetadata()
+    if (metadataFailure) return metadataFailure
     if (branch.bodyValue !== true && !isPlainObject(branch.bodyValue)) {
       return {
         unsupportedReason:
@@ -343,139 +291,154 @@ function walkRoot(
     const relationShapeArgs: Record<string, unknown> =
       branch.shapeValue === true ? {} : branch.shapeValue
 
-    const allowedArgs = relation.isList
-      ? ALLOWED_TO_MANY_STAGE_ARGS
-      : ALLOWED_TO_ONE_STAGE_ARGS
-    for (const key of Object.keys(relationBodyArgs)) {
-      if (!allowedArgs.has(key)) {
+    function validateStageArgs(): WalkResult | null {
+      const allowedArgs = relation.isList
+        ? ALLOWED_TO_MANY_STAGE_ARGS
+        : ALLOWED_TO_ONE_STAGE_ARGS
+      for (const key of Object.keys(relationBodyArgs)) {
+        if (!allowedArgs.has(key)) {
+          return {
+            unsupportedReason:
+              'unsupported body arg "' +
+              key +
+              '" for ' +
+              (relation.isList ? 'to-many' : 'to-one') +
+              ' relation ' +
+              relation.name,
+          }
+        }
+      }
+      for (const key of Object.keys(relationShapeArgs)) {
+        if (!allowedArgs.has(key)) {
+          return {
+            unsupportedReason:
+              'unsupported shape arg "' +
+              key +
+              '" for ' +
+              (relation.isList ? 'to-many' : 'to-one') +
+              ' relation ' +
+              relation.name,
+          }
+        }
+      }
+
+      return null
+    }
+    const validateStageArgsFailure = validateStageArgs()
+    if (validateStageArgsFailure) return validateStageArgsFailure
+    function validateStageProjection(): WalkResult | null {
+      if (isPlainObject(relationBodyArgs.include)) {
         return {
           unsupportedReason:
-            'unsupported body arg "' +
-            key +
-            '" for ' +
-            (relation.isList ? 'to-many' : 'to-one') +
-            ' relation ' +
+            'stage body uses include for ' +
+            relation.name +
+            ' (guarded MVP supports select only)',
+        }
+      }
+      if (isPlainObject(relationBodyArgs.omit)) {
+        return {
+          unsupportedReason:
+            'stage body uses omit for ' +
+            relation.name +
+            ' (guarded MVP supports select only)',
+        }
+      }
+      if (isPlainObject(relationShapeArgs.include)) {
+        return {
+          unsupportedReason:
+            'stage shape uses include for ' +
+            relation.name +
+            ' (guarded MVP supports select only)',
+        }
+      }
+      if (isPlainObject(relationShapeArgs.omit)) {
+        return {
+          unsupportedReason:
+            'stage shape uses omit for ' +
+            relation.name +
+            ' (guarded MVP supports select only)',
+        }
+      }
+
+      if (projectionHasCount(relationBodyArgs)) {
+        return {
+          unsupportedReason:
+            '_count in stage body for ' +
+            relation.name +
+            ' not supported in guarded MVP',
+        }
+      }
+      if (projectionHasCount(relationShapeArgs)) {
+        return {
+          unsupportedReason:
+            '_count in stage shape for ' +
+            relation.name +
+            ' not supported in guarded MVP',
+        }
+      }
+
+      return null
+    }
+    const validateStageProjectionFailure = validateStageProjection()
+    if (validateStageProjectionFailure) return validateStageProjectionFailure
+    function validateStageFilters(): WalkResult | null {
+      if (isRejectableWhere(relationBodyArgs.where)) {
+        return {
+          unsupportedReason:
+            'stage body where must be a plain object for ' + relation.name,
+        }
+      }
+      if (isRejectableWhere(relationShapeArgs.where)) {
+        return {
+          unsupportedReason:
+            'stage shape where must be a plain object for ' + relation.name,
+        }
+      }
+
+      if (
+        hasOrderOrCursorRelationReference(relationBodyArgs, ctx.models[relation.type])
+      ) {
+        return {
+          unsupportedReason:
+            'stage body orderBy/cursor relation ref not supported for ' +
             relation.name,
         }
       }
-    }
-    for (const key of Object.keys(relationShapeArgs)) {
-      if (!allowedArgs.has(key)) {
+      if (
+        hasOrderOrCursorRelationReference(relationShapeArgs, ctx.models[relation.type])
+      ) {
         return {
           unsupportedReason:
-            'unsupported shape arg "' +
-            key +
-            '" for ' +
-            (relation.isList ? 'to-many' : 'to-one') +
-            ' relation ' +
+            'stage shape orderBy/cursor relation ref not supported for ' +
             relation.name,
         }
       }
-    }
 
-    if (isPlainObject(relationBodyArgs.include)) {
-      return {
-        unsupportedReason:
-          'stage body uses include for ' +
-          relation.name +
-          ' (guarded MVP supports select only)',
+      if (whereMentionsField(relationBodyArgs.where, childKey)) {
+        return {
+          unsupportedReason:
+            'FK collision: stage body where for ' +
+            relation.name +
+            ' already mentions child link field "' +
+            childKey +
+            '"',
+        }
       }
-    }
-    if (isPlainObject(relationBodyArgs.omit)) {
-      return {
-        unsupportedReason:
-          'stage body uses omit for ' +
-          relation.name +
-          ' (guarded MVP supports select only)',
+      if (whereMentionsField(relationShapeArgs.where, childKey)) {
+        return {
+          unsupportedReason:
+            'FK collision: stage shape where for ' +
+            relation.name +
+            ' already mentions child link field "' +
+            childKey +
+            '"',
+        }
       }
-    }
-    if (isPlainObject(relationShapeArgs.include)) {
-      return {
-        unsupportedReason:
-          'stage shape uses include for ' +
-          relation.name +
-          ' (guarded MVP supports select only)',
-      }
-    }
-    if (isPlainObject(relationShapeArgs.omit)) {
-      return {
-        unsupportedReason:
-          'stage shape uses omit for ' +
-          relation.name +
-          ' (guarded MVP supports select only)',
-      }
-    }
 
-    if (projectionHasCount(relationBodyArgs)) {
-      return {
-        unsupportedReason:
-          '_count in stage body for ' +
-          relation.name +
-          ' not supported in guarded MVP',
-      }
+      return null
     }
-    if (projectionHasCount(relationShapeArgs)) {
-      return {
-        unsupportedReason:
-          '_count in stage shape for ' +
-          relation.name +
-          ' not supported in guarded MVP',
-      }
-    }
-
-    if (isRejectableWhere(relationBodyArgs.where)) {
-      return {
-        unsupportedReason:
-          'stage body where must be a plain object for ' + relation.name,
-      }
-    }
-    if (isRejectableWhere(relationShapeArgs.where)) {
-      return {
-        unsupportedReason:
-          'stage shape where must be a plain object for ' + relation.name,
-      }
-    }
-
-    if (
-      stageHasBlockedRelationRef(relationBodyArgs, ctx.models[relation.type])
-    ) {
-      return {
-        unsupportedReason:
-          'stage body orderBy/cursor relation ref not supported for ' +
-          relation.name,
-      }
-    }
-    if (
-      stageHasBlockedRelationRef(relationShapeArgs, ctx.models[relation.type])
-    ) {
-      return {
-        unsupportedReason:
-          'stage shape orderBy/cursor relation ref not supported for ' +
-          relation.name,
-      }
-    }
-
-    if (whereMentionsField(relationBodyArgs.where, childKey)) {
-      return {
-        unsupportedReason:
-          'FK collision: stage body where for ' +
-          relation.name +
-          ' already mentions child link field "' +
-          childKey +
-          '"',
-      }
-    }
-    if (whereMentionsField(relationShapeArgs.where, childKey)) {
-      return {
-        unsupportedReason:
-          'FK collision: stage shape where for ' +
-          relation.name +
-          ' already mentions child link field "' +
-          childKey +
-          '"',
-      }
-    }
-
+    const validateStageFiltersFailure = validateStageFilters()
+    if (validateStageFiltersFailure) return validateStageFiltersFailure
     const stageArgs: Record<string, unknown> = { ...relationBodyArgs }
     const stageShape: Record<string, unknown> = { ...relationShapeArgs }
 
@@ -498,8 +461,12 @@ function walkRoot(
       stageShape,
       depth: 1,
     })
+    return null
   }
-
+  for (const branch of relationBranches) {
+    const failure = planGuardedRelation(branch)
+    if (failure) return failure
+  }
   return {
     bodyProjectionAfterStrip: updatedBodyProjection,
     shapeProjectionAfterStrip: updatedShapeProjection,
