@@ -307,10 +307,62 @@ export interface RunProgressiveOptions {
   stageRegistry: Record<string, ProgressiveStage>
 }
 
+const isResponseClosed = (res: SseWritable): boolean =>
+  Boolean(res.writableEnded || res.destroyed)
+
+async function runProgressiveStage(
+  options: RunProgressiveOptions,
+  accumulated: Record<string, unknown>,
+  signal: AbortSignal,
+  index: number,
+): Promise<boolean> {
+  const { req, res, ctx, prisma, variant, stages, stageRegistry } = options
+  const stageName = stages[index]
+  const stage = stageRegistry[stageName]
+  if (!stage)
+    throw new HttpError(500, 'Missing progressive stage: ' + stageName)
+
+  const result = await stage({
+    ctx,
+    req,
+    res,
+    prisma,
+    variant,
+    accumulated,
+    signal,
+  })
+  if (isResponseClosed(res)) return true
+
+  if (isStopResult(result)) {
+    sendSSEResult(res, result.data)
+    return true
+  }
+
+  applyProgressivePatches(res, accumulated, result)
+  sendSSEProgress(res, stageName, index + 1, stages.length)
+  return false
+}
+
+async function runProgressiveStages(
+  options: RunProgressiveOptions,
+  accumulated: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<void> {
+  const { res, stages } = options
+  sendSSEProgress(res, 'start', 0, stages.length)
+
+  for (let i = 0; i < stages.length; i++) {
+    if (isResponseClosed(res) || signal.aborted) return
+    if (await runProgressiveStage(options, accumulated, signal, i)) return
+  }
+  if (isResponseClosed(res)) return
+  sendSSEResult(res, accumulated)
+}
+
 export async function runProgressiveEndpoint(
   options: RunProgressiveOptions,
 ): Promise<void> {
-  const { req, res, ctx, prisma, variant, stages, stageRegistry } = options
+  const { req, res } = options
   const controller = new AbortController()
   const onClose = () => controller.abort()
   if (typeof req.on === 'function') req.on('close', onClose)
@@ -319,38 +371,9 @@ export async function runProgressiveEndpoint(
   const signal = controller.signal
 
   try {
-    await withSSE({ res, signal, label: 'stage' }, async () => {
-      sendSSEProgress(res, 'start', 0, stages.length)
-
-      for (let i = 0; i < stages.length; i++) {
-        if (res.writableEnded || res.destroyed || signal.aborted) return
-        const stageName = stages[i]
-        const stage = stageRegistry[stageName]
-        if (!stage)
-          throw new HttpError(500, 'Missing progressive stage: ' + stageName)
-
-        const result = await stage({
-          ctx,
-          req,
-          res,
-          prisma,
-          variant,
-          accumulated,
-          signal,
-        })
-        if (res.writableEnded || res.destroyed) return
-
-        if (isStopResult(result)) {
-          sendSSEResult(res, result.data)
-          return
-        }
-
-        applyProgressivePatches(res, accumulated, result)
-        sendSSEProgress(res, stageName, i + 1, stages.length)
-      }
-      if (res.writableEnded || res.destroyed) return
-      sendSSEResult(res, accumulated)
-    })
+    await withSSE({ res, signal, label: 'stage' }, () =>
+      runProgressiveStages(options, accumulated, signal),
+    )
   } finally {
     removeReqCloseListener(req, onClose)
   }

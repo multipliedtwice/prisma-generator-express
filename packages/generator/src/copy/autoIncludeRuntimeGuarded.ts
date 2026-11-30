@@ -108,34 +108,14 @@ async function runRootQuery(
   return g[baseOp](rootArgs)
 }
 
-async function runStage(
-  base: unknown,
-  models: Record<string, ModelRelationMap>,
+const emptyForRelation = (rel: GuardedAutoIncludeStage['relationField']): unknown =>
+  rel.isList ? [] : null
+
+function buildGuardedStageArgs(
   stage: GuardedAutoIncludeStage,
-  parentValue: unknown,
-  caller: string | undefined,
-): Promise<unknown> {
-  const rel = stage.relationField
-  const parentKey = rel.parentLinkFields[0]
-  const childKey = rel.childLinkFields[0]
-
-  if (!isPlainObject(parentValue)) {
-    return rel.isList ? [] : null
-  }
-
-  const linkVal = parentValue[parentKey]
-  if (linkVal === undefined || linkVal === null) {
-    return rel.isList ? [] : null
-  }
-
-  const targetModel = models[rel.type]
-  if (!targetModel) {
-    throw new HttpError(
-      500,
-      'Target model not in relation metadata: ' + rel.type,
-    )
-  }
-
+  childKey: string,
+  linkVal: unknown,
+): Record<string, unknown> {
   const stageArgs: Record<string, unknown> = { ...stage.stageArgs }
 
   if (stageArgs.where !== undefined && !isPlainObject(stageArgs.where)) {
@@ -150,6 +130,38 @@ async function runStage(
     ...existingWhere,
     [childKey]: { in: [linkVal] },
   }
+  return stageArgs
+}
+
+async function runStage(
+  base: unknown,
+  models: Record<string, ModelRelationMap>,
+  stage: GuardedAutoIncludeStage,
+  parentValue: unknown,
+  caller: string | undefined,
+): Promise<unknown> {
+  const rel = stage.relationField
+  const parentKey = rel.parentLinkFields[0]
+  const childKey = rel.childLinkFields[0]
+
+  if (!isPlainObject(parentValue)) {
+    return emptyForRelation(rel)
+  }
+
+  const linkVal = parentValue[parentKey]
+  if (linkVal === undefined || linkVal === null) {
+    return emptyForRelation(rel)
+  }
+
+  const targetModel = models[rel.type]
+  if (!targetModel) {
+    throw new HttpError(
+      500,
+      'Target model not in relation metadata: ' + rel.type,
+    )
+  }
+
+  const stageArgs = buildGuardedStageArgs(stage, childKey, linkVal)
 
   const stageDelegate = getDelegate(base, targetModel.delegateKey)
   const g = guarded(stageDelegate, stage.stageShape, caller)
@@ -160,12 +172,98 @@ async function runStage(
   return g.findFirst(stageArgs)
 }
 
+function finishGuardedResponse(
+  res: Response,
+  publicState: Record<string, unknown>,
+  stageErrorMessage: string | null,
+  isClientGone: () => boolean,
+): void {
+  if (isClientGone()) return
+
+  if (stageErrorMessage) {
+    safeSendError(res, stageErrorMessage)
+    return
+  }
+
+  if (res.writableEnded || res.destroyed) return
+  sendSSEResult(res, publicState)
+}
+
+async function runGuardedStages(args: {
+  options: RunGuardedAutoIncludeOptions
+  plan: GuardedAutoIncludePlan
+  internal: Record<string, unknown>
+  publicState: Record<string, unknown>
+  isClientGone: () => boolean
+}): Promise<void> {
+  const { options, plan, internal, publicState, isClientGone } = args
+  const { res, ctx, models, signal } = options
+  const caller = ctx.guardCaller
+
+  let completed = 0
+  let stageErrorMessage: string | null = null
+  const isAborted = () =>
+    stageErrorMessage !== null ||
+    signal?.aborted === true ||
+    res.writableEnded ||
+    res.destroyed
+
+  async function processGuardedStage(stage: GuardedAutoIncludeStage): Promise<void> {
+    if (isAborted()) return
+    try {
+      const stageResult = await runStage(
+        ctx.prisma,
+        models,
+        stage,
+        internal,
+        caller,
+      )
+
+      if (isAborted()) return
+
+      internal[stage.relationName] = stageResult
+      const publicVal = buildPublicForStage(
+        stageResult,
+        plan.internalFieldPaths,
+        stage.relationPath,
+      )
+      publicState[stage.relationName] = publicVal
+
+      const okField = sendSSEField(res, stage.relationName, publicVal)
+      if (!okField) return
+    } catch (err) {
+      if (isAborted()) return
+      console.error(
+        LOG_PREFIX,
+        'guarded stage failed:',
+        stage.relationPath,
+        err,
+      )
+      stageErrorMessage = mapError(err).message
+      return
+    }
+
+    if (isAborted()) return
+    completed++
+    const okProg = sendSSEProgress(
+      res,
+      stage.relationPath,
+      completed,
+      plan.stages.length,
+    )
+    if (!okProg) return
+  }
+  await mapLimited(plan.stages, STAGE_CONCURRENCY, processGuardedStage)
+
+  finishGuardedResponse(res, publicState, stageErrorMessage, isClientGone)
+}
+
 async function runGuardedAutoIncludeSingle(
   options: RunGuardedAutoIncludeOptions,
   plan: GuardedAutoIncludePlan,
   extended: unknown,
 ): Promise<void> {
-  const { res, ctx, baseOp, delegateKey, models, signal } = options
+  const { res, ctx, baseOp, delegateKey, signal } = options
   const caller = ctx.guardCaller
   const isClientGone = createClientGoneChecker(res, signal)
 
@@ -199,70 +297,7 @@ async function runGuardedAutoIncludeSingle(
     const { internal, publicRoot, publicState } = prepareAutoIncludeRoot(rootResult, plan)
     if (!startAutoIncludeRoot(res, publicRoot, isClientGone, plan)) return
 
-    let completed = 0
-    let stageErrorMessage: string | null = null
-    const isAborted = () =>
-      stageErrorMessage !== null ||
-      signal?.aborted === true ||
-      res.writableEnded ||
-      res.destroyed
-
-    async function processGuardedStage(stage: GuardedAutoIncludeStage): Promise<void> {
-      if (isAborted()) return
-      try {
-        const stageResult = await runStage(
-          ctx.prisma,
-          models,
-          stage,
-          internal,
-          caller,
-        )
-
-        if (isAborted()) return
-
-        internal[stage.relationName] = stageResult
-        const publicVal = buildPublicForStage(
-          stageResult,
-          plan.internalFieldPaths,
-          stage.relationPath,
-        )
-        publicState[stage.relationName] = publicVal
-
-        const okField = sendSSEField(res, stage.relationName, publicVal)
-        if (!okField) return
-      } catch (err) {
-        if (isAborted()) return
-        console.error(
-          LOG_PREFIX,
-          'guarded stage failed:',
-          stage.relationPath,
-          err,
-        )
-        stageErrorMessage = mapError(err).message
-        return
-      }
-
-      if (isAborted()) return
-      completed++
-      const okProg = sendSSEProgress(
-        res,
-        stage.relationPath,
-        completed,
-        plan.stages.length,
-      )
-      if (!okProg) return
-    }
-    await mapLimited(plan.stages, STAGE_CONCURRENCY, processGuardedStage)
-
-    if (isClientGone()) return
-
-    if (stageErrorMessage) {
-      safeSendError(res, stageErrorMessage)
-      return
-    }
-
-    if (res.writableEnded || res.destroyed) return
-    sendSSEResult(res, publicState)
+    await runGuardedStages({ options, plan, internal, publicState, isClientGone })
   })
 }
 

@@ -117,45 +117,43 @@ function getPathCase(options: GeneratorOptions): PathCase {
   )
 }
 
+const TRUE_TOKENS = new Set(['true', '1', 'yes'])
+const FALSE_TOKENS = new Set(['false', '0', 'no', ''])
+
+function parseBoolToken(raw: string): boolean | undefined {
+  const lower = raw.trim().toLowerCase()
+  if (TRUE_TOKENS.has(lower)) return true
+  if (FALSE_TOKENS.has(lower)) return false
+  return undefined
+}
+
 function getMcp(options: GeneratorOptions): boolean {
   const raw = (options.generator.config as Record<string, unknown>).mcp
   if (raw === undefined || raw === null) return false
   if (typeof raw === 'boolean') return raw
   if (typeof raw === 'string') {
-    const lower = raw.trim().toLowerCase()
-    if (lower === 'true' || lower === '1' || lower === 'yes') return true
-    if (
-      lower === 'false' ||
-      lower === '0' ||
-      lower === 'no' ||
-      raw.trim() === ''
-    )
-      return false
+    const parsed = parseBoolToken(raw)
+    if (parsed !== undefined) return parsed
   }
   throw new Error(
     'Invalid mcp option "' + String(raw) + '". Expected true or false.',
   )
 }
 
+function readDropGuardEnv(name: string): boolean {
+  const envVal = process.env[name]
+  if (envVal === undefined) return false
+  return TRUE_TOKENS.has(envVal.trim().toLowerCase())
+}
+
 function getDropGuard(options: GeneratorOptions): boolean {
   const raw = (options.generator.config as Record<string, unknown>).dropGuard
   if (raw === undefined || raw === null) return false
-
   if (typeof raw === 'boolean') return raw
-
-  if (typeof raw === 'string') {
-    const s = raw.trim()
-    const lower = s.toLowerCase()
-    if (lower === 'true' || lower === '1' || lower === 'yes') return true
-    if (lower === 'false' || lower === '0' || lower === 'no' || s === '')
-      return false
-    const envVal = process.env[s]
-    if (envVal === undefined) return false
-    const el = envVal.trim().toLowerCase()
-    return el === 'true' || el === '1' || el === 'yes'
-  }
-
-  return false
+  if (typeof raw !== 'string') return false
+  const parsed = parseBoolToken(raw)
+  if (parsed !== undefined) return parsed
+  return readDropGuardEnv(raw.trim())
 }
 
 function validateClientGeneratorPresent(options: GeneratorOptions): void {
@@ -233,7 +231,15 @@ function prepareGeneration(options: GeneratorOptions) {
     validateClientGeneratorPresent(options)
   }
 
-  return { target, writeStrategy, findManyPaginatedMode, dropGuard, mcp, pathCase, importStyle }
+  return {
+    target,
+    writeStrategy,
+    findManyPaginatedMode,
+    dropGuard,
+    mcp,
+    pathCase,
+    importStyle,
+  }
 }
 
 async function writeMcpModels(
@@ -261,10 +267,11 @@ async function writeMcpModels(
       operation: 'Mcp',
     })
   }
-
 }
 
-function handlerForTarget(target: Target): (opts: { model: DMMF.Model; importStyle: ImportStyle }) => string {
+function handlerForTarget(
+  target: Target,
+): (opts: { model: DMMF.Model; importStyle: ImportStyle }) => string {
   return target === 'fastify'
     ? generateFastifyHandler
     : target === 'hono'
@@ -274,7 +281,15 @@ function handlerForTarget(target: Target): (opts: { model: DMMF.Model; importSty
 
 export async function runGenerate(options: GeneratorOptions): Promise<void> {
   {
-    const { target, writeStrategy, findManyPaginatedMode, dropGuard, mcp, pathCase, importStyle } = prepareGeneration(options)
+    const {
+      target,
+      writeStrategy,
+      findManyPaginatedMode,
+      dropGuard,
+      mcp,
+      pathCase,
+      importStyle,
+    } = prepareGeneration(options)
 
     await copyFiles(options, target, importStyle, mcp)
 
@@ -343,7 +358,10 @@ export async function runGenerate(options: GeneratorOptions): Promise<void> {
                   model: model as DMMF.Model,
                   enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
                   guardShapesImport,
-                  clientImport: getRelativeClientTypeImport(options, model.name),
+                  clientImport: getRelativeClientTypeImport(
+                    options,
+                    model.name,
+                  ),
                   importStyle,
                   writeStrategy,
                   dropGuard,
@@ -353,7 +371,10 @@ export async function runGenerate(options: GeneratorOptions): Promise<void> {
                   model: model as DMMF.Model,
                   enums: options.dmmf.datamodel.enums as DMMF.DatamodelEnum[],
                   guardShapesImport,
-                  clientImport: getRelativeClientTypeImport(options, model.name),
+                  clientImport: getRelativeClientTypeImport(
+                    options,
+                    model.name,
+                  ),
                   importStyle,
                   writeStrategy,
                   findManyPaginatedMode,
@@ -399,7 +420,6 @@ export async function runGenerate(options: GeneratorOptions): Promise<void> {
             operation: 'OpenApiRoutes',
           })
         }
-
       }
       await writeRouterArtifacts()
 
@@ -438,7 +458,11 @@ export async function runGenerate(options: GeneratorOptions): Promise<void> {
       })
     }
 
-    if (mcp) await writeMcpModels(options, allModels, modelNames, { importStyle, writeStrategy })
+    if (mcp)
+      await writeMcpModels(options, allModels, modelNames, {
+        importStyle,
+        writeStrategy,
+      })
 
     const pathSegments = Object.fromEntries(
       modelNames.map((n) => [n, modelPathSegment(n, pathCase)]),

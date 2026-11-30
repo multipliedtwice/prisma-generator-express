@@ -633,39 +633,45 @@ function buildWhereExample(
   return whereExample
 }
 
+function firstFilterFieldNameOf(
+  ctx: DocsModelContext,
+  firstUnique: FieldMeta | undefined,
+) {
+  if (firstUnique) return firstUnique.name
+  return (
+    (ctx.compoundId ? ctx.compoundId.fields[0] : null) ||
+    (ctx.compoundUniques.length > 0 ? ctx.compoundUniques[0].fields[0] : null)
+  )
+}
+
+function flagExample(fields: FieldMeta[]) {
+  const example: Record<string, unknown> = {}
+  for (const f of fields) example[f.name] = true
+  return example
+}
+
 function queryExamples(
   ctx: DocsModelContext,
   fields: { scalarFields: FieldMeta[]; relationFields: FieldMeta[]; uniqueFields: FieldMeta[] },
 ) {
   const { scalarFields, relationFields, uniqueFields } = fields
   const firstUnique = uniqueFields[0]
-  const firstUniqueExample = firstUnique
-    ? exampleValue(ctx, firstUnique.name)
-    : null
-  const compoundWhere = !firstUnique ? compoundWhereExample(ctx) : null
   const uniqueWhereExample = firstUnique
-    ? { [firstUnique.name]: firstUniqueExample }
-    : compoundWhere
+    ? { [firstUnique.name]: exampleValue(ctx, firstUnique.name) }
+    : compoundWhereExample(ctx)
 
-  const firstFilterFieldName = firstUnique
-    ? firstUnique.name
-    : (ctx.compoundId ? ctx.compoundId.fields[0] : null) ||
-      (ctx.compoundUniques.length > 0 ? ctx.compoundUniques[0].fields[0] : null)
+  const firstFilterFieldName = firstFilterFieldNameOf(ctx, firstUnique)
 
   const firstStringField = scalarFields.find((f) => f.type === 'String')
   const firstBooleanField = scalarFields.find((f) => f.type === 'Boolean')
 
   const whereExample = buildWhereExample(ctx, firstFilterFieldName, firstStringField, firstBooleanField)
 
-  const selectExample: Record<string, unknown> = {}
-  for (const f of scalarFields.slice(0, 10)) selectExample[f.name] = true
-
-  const includeExample: Record<string, unknown> = {}
-  for (const f of relationFields.slice(0, 6)) includeExample[f.name] = true
-
-  const omitExample: Record<string, unknown> = {}
-  const omitCandidates = scalarFields.filter((f) => !f.isId && !f.isUnique)
-  for (const f of omitCandidates.slice(0, 3)) omitExample[f.name] = true
+  const selectExample = flagExample(scalarFields.slice(0, 10))
+  const includeExample = flagExample(relationFields.slice(0, 6))
+  const omitExample = flagExample(
+    scalarFields.filter((f) => !f.isId && !f.isUnique).slice(0, 3),
+  )
 
   const orderByField = firstUnique ? firstUnique.name : firstFilterFieldName
 

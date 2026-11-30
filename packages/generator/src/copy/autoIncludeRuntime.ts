@@ -214,6 +214,91 @@ function collectParentEntries(
   return entries
 }
 
+function sendEmptyForMissingParent(
+  stage: AutoIncludeStage,
+  publicState: Record<string, unknown>,
+  res: Response,
+): void {
+  if (stage.parentPath !== '') return
+  const empty = emptyResultFor(stage.relationField.isList)
+  const applied = setByPath(publicState, stage.relationPath, empty)
+  if (applied) sendSSEField(res, stage.relationPath, empty)
+}
+
+function sendEmptyForUnlinkedParent(
+  stage: AutoIncludeStage,
+  internal: Record<string, unknown>,
+  publicState: Record<string, unknown>,
+  res: Response,
+): void {
+  const empty = emptyResultFor(stage.relationField.isList)
+  const appliedInternal = setByPath(internal, stage.relationPath, empty)
+  const appliedPublic = setByPath(publicState, stage.relationPath, empty)
+  if (appliedInternal && appliedPublic) {
+    sendSSEField(res, stage.relationPath, empty)
+  }
+}
+
+function queryStageSingle(
+  extended: unknown,
+  models: Record<string, ModelRelationMap>,
+  stage: AutoIncludeStage,
+  linkFilter: Record<string, unknown>,
+): Promise<unknown> {
+  const targetModel = models[stage.relationField.type]
+  if (!targetModel) {
+    throw new HttpError(
+      500,
+      'Target model not in relation metadata: ' + stage.relationField.type,
+    )
+  }
+
+  const finalArgs: Record<string, unknown> = { ...stage.stageArgs }
+  finalArgs.where = mergeWhere(stage.stageArgs.where, linkFilter)
+
+  const delegate: PrismaDelegate = getDelegate(
+    extended,
+    targetModel.delegateKey,
+  )
+  const method: 'findMany' | 'findFirst' = stage.relationField.isList
+    ? 'findMany'
+    : 'findFirst'
+  return delegate[method](finalArgs)
+}
+
+function applyStageResultSingle(
+  stage: AutoIncludeStage,
+  result: unknown,
+  internal: Record<string, unknown>,
+  publicState: Record<string, unknown>,
+  internalFieldPaths: string[],
+  res: Response,
+): void {
+  const appliedInternal = setByPath(internal, stage.relationPath, result)
+  if (!appliedInternal) {
+    throw new HttpError(
+      500,
+      'Failed to apply internal patch for ' + stage.relationPath,
+    )
+  }
+
+  const publicResult = buildPublicForStage(
+    result,
+    internalFieldPaths,
+    stage.relationPath,
+  )
+
+  const appliedPublic = setByPath(publicState, stage.relationPath, publicResult)
+  if (!appliedPublic) {
+    throw new HttpError(
+      500,
+      'Failed to apply public patch for ' + stage.relationPath,
+    )
+  }
+
+  sendSSEField(res, stage.relationPath, publicResult)
+}
+
 async function runOneStageSingle(options: {
   extended: unknown
   models: Record<string, ModelRelationMap>
@@ -238,69 +323,28 @@ async function runOneStageSingle(options: {
 
   const parentRaw = readPath(internal, stage.parentPath)
   if (!isPlainObject(parentRaw)) {
-    if (stage.parentPath !== '') return
-    const empty = emptyResultFor(stage.relationField.isList)
-    const applied = setByPath(publicState, stage.relationPath, empty)
-    if (applied) sendSSEField(res, stage.relationPath, empty)
+    sendEmptyForMissingParent(stage, publicState, res)
     return
   }
 
   const linkFilter = buildLinkFilter(stage, parentRaw)
   if (!linkFilter) {
-    const empty = emptyResultFor(stage.relationField.isList)
-    const appliedInternal = setByPath(internal, stage.relationPath, empty)
-    const appliedPublic = setByPath(publicState, stage.relationPath, empty)
-    if (appliedInternal && appliedPublic) {
-      sendSSEField(res, stage.relationPath, empty)
-    }
+    sendEmptyForUnlinkedParent(stage, internal, publicState, res)
     return
   }
 
-  const targetModel = models[stage.relationField.type]
-  if (!targetModel) {
-    throw new HttpError(
-      500,
-      'Target model not in relation metadata: ' + stage.relationField.type,
-    )
-  }
-
-  const finalArgs: Record<string, unknown> = { ...stage.stageArgs }
-  finalArgs.where = mergeWhere(stage.stageArgs.where, linkFilter)
-
-  const delegate: PrismaDelegate = getDelegate(
-    extended,
-    targetModel.delegateKey,
-  )
-  const method: 'findMany' | 'findFirst' = stage.relationField.isList
-    ? 'findMany'
-    : 'findFirst'
-  const result = await delegate[method](finalArgs)
+  const result = await queryStageSingle(extended, models, stage, linkFilter)
 
   if (isAborted()) return
 
-  const appliedInternal = setByPath(internal, stage.relationPath, result)
-  if (!appliedInternal) {
-    throw new HttpError(
-      500,
-      'Failed to apply internal patch for ' + stage.relationPath,
-    )
-  }
-
-  const publicResult = buildPublicForStage(
+  applyStageResultSingle(
+    stage,
     result,
+    internal,
+    publicState,
     internalFieldPaths,
-    stage.relationPath,
+    res,
   )
-
-  const appliedPublic = setByPath(publicState, stage.relationPath, publicResult)
-  if (!appliedPublic) {
-    throw new HttpError(
-      500,
-      'Failed to apply public patch for ' + stage.relationPath,
-    )
-  }
-
-  sendSSEField(res, stage.relationPath, publicResult)
 }
 
 function stageExecutionContext(plan: AutoIncludePlan, res: Response, isAborted: () => boolean) {
@@ -330,6 +374,65 @@ function createStageReporter(res: Response, plan: AutoIncludePlan, signal?: Abor
     if (!ok) return
   }
   return { run, isAborted, error: () => stageErrorMessage }
+}
+
+type StageReporter = ReturnType<typeof createStageReporter>
+
+function finishSingleResponse(
+  res: Response,
+  publicState: Record<string, unknown>,
+  reporter: StageReporter,
+  isClientGone: () => boolean,
+): void {
+  if (isClientGone()) return
+
+  const stageErrorMessage = reporter.error()
+  if (stageErrorMessage) {
+    safeSendError(res, stageErrorMessage)
+    return
+  }
+
+  if (res.writableEnded || res.destroyed) return
+  sendSSEResult(res, publicState)
+}
+
+async function runSingleStages(args: {
+  extended: unknown
+  models: Record<string, ModelRelationMap>
+  plan: AutoIncludePlan
+  internal: Record<string, unknown>
+  publicState: Record<string, unknown>
+  res: Response
+  signal?: AbortSignal
+  isClientGone: () => boolean
+}): Promise<void> {
+  const { extended, models, plan, internal, publicState, res, signal, isClientGone } =
+    args
+  const groups = groupStagesByDepth(plan.stages)
+  const reporter = createStageReporter(res, plan, signal)
+  const isAborted = reporter.isAborted
+  function processSingleStage(stage: AutoIncludeStage): Promise<void> {
+    if (isAborted()) return Promise.resolve()
+    return reporter.run(
+      stage,
+      () => runOneStageSingle({
+        extended,
+        models,
+        stage,
+        internal,
+        publicState,
+        ...stageExecutionContext(plan, res, isAborted),
+      }),
+    )
+  }
+  for (const group of groups) {
+    if (isClientGone()) return
+    if (reporter.error()) break
+
+    await mapLimited(group, STAGE_CONCURRENCY, processSingleStage)
+  }
+
+  finishSingleResponse(res, publicState, reporter, isClientGone)
 }
 
 async function runAutoIncludeSingle(
@@ -367,43 +470,16 @@ async function runAutoIncludeSingle(
     const { internal, publicRoot, publicState } = prepareAutoIncludeRoot(rootResult, plan)
     if (!startAutoIncludeRoot(res, publicRoot, isClientGone, plan)) return
 
-    const groups = groupStagesByDepth(plan.stages)
-    const reporter = createStageReporter(res, plan, signal)
-    const isAborted = reporter.isAborted
-    function processSingleStage(stage: AutoIncludeStage): Promise<void> {
-      if (isAborted()) return Promise.resolve()
-      return reporter.run(
-        stage,
-        () => runOneStageSingle({
-          extended,
-          models,
-          stage,
-          internal,
-          publicState,
-          ...stageExecutionContext(plan, res, isAborted),
-        }),
-      )
-    }
-    for (const group of groups) {
-      if (isClientGone()) return
-      if (reporter.error()) break
-
-      await mapLimited(group, STAGE_CONCURRENCY, processSingleStage)
-    }
-
-    function finishSingleResponse(): void {
-      if (isClientGone()) return
-
-      const stageErrorMessage = reporter.error()
-      if (stageErrorMessage) {
-        safeSendError(res, stageErrorMessage)
-        return
-      }
-
-      if (res.writableEnded || res.destroyed) return
-      sendSSEResult(res, publicState)
-    }
-    finishSingleResponse()
+    await runSingleStages({
+      extended,
+      models,
+      plan,
+      internal,
+      publicState,
+      res,
+      signal,
+      isClientGone,
+    })
   })
 }
 
@@ -496,6 +572,59 @@ function appendStageRows(children: unknown[], partial: unknown): void {
   }
 }
 
+function sendStageBatch(
+  res: Response,
+  stage: AutoIncludeStage,
+  parentEntries: ParentEntry[],
+  values: unknown[],
+): void {
+  if (stage.depth === 1) {
+    sendSSERelationBatch(res, stage.relationPath, values)
+    return
+  }
+  const attachments = parentEntries.map((entry, i) => ({
+    locator: entry.locator,
+    value: values[i],
+  }))
+  sendSSENestedRelationBatch(res, stage.relationPath, stage.depth, attachments)
+}
+
+const withInjectedPath = (
+  paths: string[],
+  injectedChildPath: string | null,
+): string[] => (injectedChildPath ? [...paths, injectedChildPath] : paths)
+
+function attachStageResults(
+  stage: AutoIncludeStage,
+  parentEntries: ParentEntry[],
+  parentKey: string,
+  grouped: Map<string, unknown[]>,
+  effectivePaths: string[],
+): unknown[] {
+  const publicValues: unknown[] = new Array(parentEntries.length)
+
+  for (let i = 0; i < parentEntries.length; i++) {
+    const entry = parentEntries[i]
+    const internalVal = relationForParent(
+      entry.internal[parentKey],
+      stage.relationField,
+      grouped,
+    )
+
+    const publicVal = buildPublicForStage(
+      internalVal,
+      effectivePaths,
+      stage.relationPath,
+    )
+
+    entry.internal[stage.relationName] = internalVal
+    entry.public[stage.relationName] = publicVal
+    publicValues[i] = publicVal
+  }
+
+  return publicValues
+}
+
 async function runOneStageMany(options: {
   extended: unknown
   models: Record<string, ModelRelationMap>
@@ -529,19 +658,8 @@ async function runOneStageMany(options: {
     )
   }
 
-  function sendStageBatch(values: unknown[]): void {
-    if (stage.depth === 1) {
-      sendSSERelationBatch(res, stage.relationPath, values)
-      return
-    }
-    const attachments = parentEntries.map((entry, i) => ({
-      locator: entry.locator,
-      value: values[i],
-    }))
-    sendSSENestedRelationBatch(res, stage.relationPath, stage.depth, attachments)
-  }
   if (parentEntries.length === 0) {
-    sendStageBatch([])
+    sendStageBatch(res, stage, parentEntries, [])
     return
   }
   const internalParents = parentEntries.map((p) => p.internal)
@@ -568,34 +686,18 @@ async function runOneStageMany(options: {
     appendStageRows(children, partial)
   }
 
-  const effectivePaths = injectedChildPath
-    ? [...internalFieldPaths, injectedChildPath]
-    : internalFieldPaths
+  const effectivePaths = withInjectedPath(internalFieldPaths, injectedChildPath)
 
   const grouped = groupRelatedRows(children, childKey)
-  function attachStageResults(): unknown[] {
-    const publicValues: unknown[] = new Array(parentEntries.length)
-
-    for (let i = 0; i < parentEntries.length; i++) {
-      const entry = parentEntries[i]
-      const internalVal = relationForParent(entry.internal[parentKey], rel, grouped)
-
-      const publicVal = buildPublicForStage(
-        internalVal,
-        effectivePaths,
-        stage.relationPath,
-      )
-
-      entry.internal[stage.relationName] = internalVal
-      entry.public[stage.relationName] = publicVal
-      publicValues[i] = publicVal
-    }
-
-    return publicValues
-  }
-  const publicValues = attachStageResults()
+  const publicValues = attachStageResults(
+    stage,
+    parentEntries,
+    parentKey,
+    grouped,
+    effectivePaths,
+  )
   if (isAborted()) return
-  sendStageBatch(publicValues)
+  sendStageBatch(res, stage, parentEntries, publicValues)
 }
 
 function buildRootPairs(
@@ -736,6 +838,63 @@ function pageHasMore(rootArgs: Record<string, unknown>, rootRows: unknown[], tot
     skip + rootRows.length < total
   )
 }
+function reportManyRootFailure(
+  res: Response,
+  isPaginated: boolean,
+  err: unknown,
+): void {
+  console.error(
+    LOG_PREFIX,
+    isPaginated ? 'root findManyPaginated failed:' : 'root findMany failed:',
+    err,
+  )
+  sendSSEError(res, mapError(err).message)
+}
+
+function emitManyRoot(
+  res: Response,
+  plan: AutoIncludePlan,
+  rootRows: unknown[],
+  isPaginated: boolean,
+  total: number,
+  hasMore: boolean,
+): ReturnType<typeof buildRootPairs> {
+  const built = buildRootPairs(rootRows, plan.internalFieldPaths)
+
+  if (isPaginated) {
+    sendSSEPageMeta(res, total, hasMore)
+  }
+  sendSSERootArray(res, built.publicRows)
+  sendSSEProgress(res, 'root', 0, plan.stages.length)
+  return built
+}
+
+function finishManyResponse(args: {
+  res: Response
+  isClientGone: () => boolean
+  stageError: string | null
+  isPaginated: boolean
+  publicRows: Record<string, unknown>[]
+  total: number
+  hasMore: boolean
+}): void {
+  const { res, isClientGone, stageError, isPaginated, publicRows, total, hasMore } =
+    args
+  if (isClientGone()) return
+
+  if (stageError) {
+    safeSendError(res, stageError)
+    return
+  }
+
+  if (res.writableEnded || res.destroyed) return
+  if (isPaginated) {
+    sendSSEResult(res, { data: publicRows, total, hasMore })
+  } else {
+    sendSSEResult(res, publicRows)
+  }
+}
+
 async function runAutoIncludeManyOrPaginated(
   options: RunAutoIncludeOptions,
   plan: AutoIncludePlan,
@@ -788,29 +947,20 @@ async function runAutoIncludeManyOrPaginated(
         }
       } catch (err) {
         if (isClientGone()) return
-        console.error(
-          LOG_PREFIX,
-          isPaginated
-            ? 'root findManyPaginated failed:'
-            : 'root findMany failed:',
-          err,
-        )
-        sendSSEError(res, mapError(err).message)
+        reportManyRootFailure(res, isPaginated, err)
         return
       }
 
       if (isClientGone()) return
 
-      const { publicRows, rootPairs } = buildRootPairs(
+      const { publicRows, rootPairs } = emitManyRoot(
+        res,
+        plan,
         rootRows,
-        plan.internalFieldPaths,
+        isPaginated,
+        total,
+        hasMore,
       )
-
-      if (isPaginated) {
-        sendSSEPageMeta(res, total, hasMore)
-      }
-      sendSSERootArray(res, publicRows)
-      sendSSEProgress(res, 'root', 0, plan.stages.length)
 
       const stageError = await processFindManyStages({
         extended,
@@ -821,22 +971,15 @@ async function runAutoIncludeManyOrPaginated(
         signal,
       })
 
-      function finishManyResponse(): void {
-        if (isClientGone()) return
-
-        if (stageError) {
-          safeSendError(res, stageError)
-          return
-        }
-
-        if (res.writableEnded || res.destroyed) return
-        if (isPaginated) {
-          sendSSEResult(res, { data: publicRows, total, hasMore })
-        } else {
-          sendSSEResult(res, publicRows)
-        }
-      }
-      finishManyResponse()
+      finishManyResponse({
+        res,
+        isClientGone,
+        stageError,
+        isPaginated,
+        publicRows,
+        total,
+        hasMore,
+      })
     },
   )
 }

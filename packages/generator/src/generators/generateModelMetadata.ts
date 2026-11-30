@@ -2,29 +2,22 @@ import { DMMF } from '@prisma/generator-helper'
 import { ImportStyle } from '../utils/resolveImportStyle'
 import { importExt } from '../utils/importExt'
 
+const EXAMPLE_VALUES = new Map<string, unknown>([
+  ['String', 'example'],
+  ['Int', 1],
+  ['BigInt', '1'],
+  ['Float', 1.0],
+  ['Decimal', '1.0'],
+  ['Boolean', true],
+  ['DateTime', '2025-01-01T00:00:00.000Z'],
+  ['Bytes', 'base64data'],
+])
+
 function exampleValueForType(fieldType: string): unknown {
-  switch (fieldType) {
-    case 'String':
-      return 'example'
-    case 'Int':
-      return 1
-    case 'BigInt':
-      return '1'
-    case 'Float':
-      return 1.0
-    case 'Decimal':
-      return '1.0'
-    case 'Boolean':
-      return true
-    case 'DateTime':
-      return '2025-01-01T00:00:00.000Z'
-    case 'Json':
-      return {}
-    case 'Bytes':
-      return 'base64data'
-    default:
-      return 'example'
-  }
+  if (fieldType === 'Json') return {}
+  return EXAMPLE_VALUES.has(fieldType)
+    ? EXAMPLE_VALUES.get(fieldType)
+    : 'example'
 }
 
 export interface GenerateModelMetadataOptions {

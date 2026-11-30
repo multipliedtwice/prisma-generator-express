@@ -74,6 +74,86 @@ function isDirectGuardShape(input: Record<string, unknown>): boolean {
   return keys.every((k) => SHAPE_KEYS.has(k))
 }
 
+const FORCED_DATA_OPS: ReadonlySet<OpKind> = new Set<OpKind>([
+  'create',
+  'createMany',
+  'update',
+  'updateMany',
+])
+
+const UNIQUE_WRITE_OPS: ReadonlySet<OpKind> = new Set<OpKind>([
+  'update',
+  'delete',
+  'upsert',
+])
+
+function forcedDataOf(config: unknown): Record<string, unknown> {
+  return isPlainObject(config) ? extractForcedFromDataConfig(config) : {}
+}
+
+function prepareForcedWrite(
+  resolved: Record<string, unknown>,
+  opKind: OpKind,
+) {
+  const shapeWhere = isPlainObject(resolved.where)
+    ? extractForcedFromWhereConfig(resolved.where)
+    : emptyForced()
+  const forcedData = FORCED_DATA_OPS.has(opKind)
+    ? forcedDataOf(resolved.data)
+    : {}
+  const isUpsert = opKind === 'upsert'
+  const forcedCreate = isUpsert ? forcedDataOf(resolved.create) : {}
+  const forcedUpdate = isUpsert ? forcedDataOf(resolved.update) : {}
+  return { shapeWhere, forcedData, forcedCreate, forcedUpdate }
+}
+
+function mergeForcedField(
+  target: Record<string, unknown>,
+  field: 'data' | 'create' | 'update',
+  forced: Record<string, unknown>,
+): void {
+  if (Object.keys(forced).length > 0) {
+    target[field] = mergeForcedData(target[field], forced)
+  }
+}
+
+function applyWriteGuard(args: {
+  resolved: Record<string, unknown>
+  opKind: OpKind
+  projection: ReturnType<typeof buildDefaultProjectionBody>
+  writeBody: Record<string, unknown> | undefined
+  ensureWriteTarget: () => Record<string, unknown>
+}): void {
+  const { resolved, opKind, projection, writeBody, ensureWriteTarget } = args
+  const { shapeWhere, forcedData, forcedCreate, forcedUpdate } =
+    prepareForcedWrite(resolved, opKind)
+  const needsBody =
+    projection !== null ||
+    hasForced(shapeWhere) ||
+    Object.keys(forcedData).length > 0 ||
+    Object.keys(forcedCreate).length > 0 ||
+    Object.keys(forcedUpdate).length > 0
+
+  if (!needsBody) return
+
+  const target = writeBody ?? ensureWriteTarget()
+
+  if (projection) applyProjectionToTarget(target, projection)
+
+  if (hasForced(shapeWhere)) {
+    applyForcedWhere({
+      targetContainer: target,
+      whereKey: 'where',
+      forced: shapeWhere,
+      isUnique: UNIQUE_WRITE_OPS.has(opKind),
+    })
+  }
+
+  mergeForcedField(target, 'data', forcedData)
+  mergeForcedField(target, 'create', forcedCreate)
+  mergeForcedField(target, 'update', forcedUpdate)
+}
+
 async function callShapeFn(
   fn: (ctx: unknown) => unknown,
   resolveContext: ContextResolver | undefined,
@@ -170,43 +250,57 @@ function buildDefaultProjectionBody(
   return null
 }
 
+function collectRelationForced(
+  value: Record<string, unknown>,
+): Record<string, WhereForced> | null {
+  const relOps: Record<string, WhereForced> = {}
+  let hasRelOp = false
+
+  for (const [op, opValue] of Object.entries(value)) {
+    if (!ALL_RELATION_OPS.has(op)) continue
+    if (opValue === null) continue
+    if (!isPlainObject(opValue)) continue
+    const nested = extractForcedFromWhereConfig(opValue)
+    if (hasForced(nested)) {
+      relOps[op] = nested
+      hasRelOp = true
+    }
+  }
+  return hasRelOp ? relOps : null
+}
+
+function collectForcedOps(
+  value: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const forcedOps: Record<string, unknown> = {}
+  let hasForcedOp = false
+  for (const [op, opValue] of Object.entries(value)) {
+    if (isForcedValue(opValue)) {
+      forcedOps[op] = opValue.value
+      hasForcedOp = true
+    }
+  }
+  return hasForcedOp ? forcedOps : null
+}
+
+function addObjectForced(
+  forced: WhereForced,
+  key: string,
+  value: Record<string, unknown>,
+): void {
+  const relOps = collectRelationForced(value)
+  if (relOps) {
+    forced.relations[key] = relOps
+    return
+  }
+  const forcedOps = collectForcedOps(value)
+  if (forcedOps) forced.conditions[key] = forcedOps
+}
+
 function extractForcedFromWhereConfig(
   whereConfig: Record<string, unknown>,
 ): WhereForced {
   const forced = emptyForced()
-
-  function addObjectForced(key: string, value: Record<string, unknown>): void {
-    const relOps: Record<string, WhereForced> = {}
-    let hasRelOp = false
-
-    for (const [op, opValue] of Object.entries(value)) {
-      if (!ALL_RELATION_OPS.has(op)) continue
-      if (opValue === null) continue
-      if (!isPlainObject(opValue)) continue
-      const nested = extractForcedFromWhereConfig(opValue)
-      if (hasForced(nested)) {
-        relOps[op] = nested
-        hasRelOp = true
-      }
-    }
-
-    if (hasRelOp) {
-      forced.relations[key] = relOps
-      return
-    }
-
-    const forcedOps: Record<string, unknown> = {}
-    let hasForcedOp = false
-    for (const [op, opValue] of Object.entries(value)) {
-      if (isForcedValue(opValue)) {
-        forcedOps[op] = opValue.value
-        hasForcedOp = true
-      }
-    }
-    if (hasForcedOp) {
-      forced.conditions[key] = forcedOps
-    }
-  }
 
   for (const [key, value] of Object.entries(whereConfig)) {
     if (COMBINATOR_KEYS.has(key)) continue
@@ -216,7 +310,7 @@ function extractForcedFromWhereConfig(
       continue
     }
 
-    if (isPlainObject(value)) addObjectForced(key, value)
+    if (isPlainObject(value)) addObjectForced(forced, key, value)
   }
 
   return forced
@@ -428,70 +522,11 @@ export async function applyDroppedGuard(
   }
   if (opKind === 'noop') return
 
-  function applyWriteGuard(resolved: Record<string, unknown>): void {
-    function prepareForcedWrite() {
-      const shapeWhere = isPlainObject(resolved.where)
-        ? extractForcedFromWhereConfig(resolved.where)
-        : emptyForced()
-
-      const forcedData =
-        opKind === 'create' ||
-        opKind === 'createMany' ||
-        opKind === 'update' ||
-        opKind === 'updateMany'
-          ? isPlainObject(resolved.data)
-            ? extractForcedFromDataConfig(resolved.data)
-            : {}
-          : {}
-
-      const forcedCreate =
-        opKind === 'upsert' && isPlainObject(resolved.create)
-          ? extractForcedFromDataConfig(resolved.create)
-          : {}
-
-      const forcedUpdate =
-        opKind === 'upsert' && isPlainObject(resolved.update)
-          ? extractForcedFromDataConfig(resolved.update)
-          : {}
-
-      return { shapeWhere, forcedData, forcedCreate, forcedUpdate }
-    }
-    const { shapeWhere, forcedData, forcedCreate, forcedUpdate } = prepareForcedWrite()
-    const needsBody =
-      projection !== null ||
-      hasForced(shapeWhere) ||
-      Object.keys(forcedData).length > 0 ||
-      Object.keys(forcedCreate).length > 0 ||
-      Object.keys(forcedUpdate).length > 0
-
-    if (!needsBody) return
-
-    const target = targets.writeBody ?? ensureWriteTarget()
-
-    if (projection) applyProjectionToTarget(target, projection)
-
-    if (hasForced(shapeWhere)) {
-      const isUnique =
-        opKind === 'update' || opKind === 'delete' || opKind === 'upsert'
-      applyForcedWhere({
-        targetContainer: target,
-        whereKey: 'where',
-        forced: shapeWhere,
-        isUnique,
-      })
-    }
-
-    if (Object.keys(forcedData).length > 0) {
-      target.data = mergeForcedData(target.data, forcedData)
-    }
-
-    if (Object.keys(forcedCreate).length > 0) {
-      target.create = mergeForcedData(target.create, forcedCreate)
-    }
-
-    if (Object.keys(forcedUpdate).length > 0) {
-      target.update = mergeForcedData(target.update, forcedUpdate)
-    }
-  }
-  applyWriteGuard(resolved)
+  applyWriteGuard({
+    resolved,
+    opKind,
+    projection,
+    writeBody: targets.writeBody,
+    ensureWriteTarget,
+  })
 }

@@ -1753,8 +1753,8 @@ describe('guard-shape validator parity (prisma-guard 1.33 runtime)', () => {
     ).toBeNull()
   })
 
-  it('round-6 semantics: count keys/_all, unique null, operator surface, exclusivity', () => {
-    const meta: SchemaModelMeta = {
+  function round6Meta(): SchemaModelMeta {
+    return {
       name: 'Doc',
       fields: [
         {
@@ -1842,7 +1842,10 @@ describe('guard-shape validator parity (prisma-guard 1.33 runtime)', () => {
         ],
       ]),
     }
+  }
 
+  it('round-6 semantics: count keys and _all', () => {
+    const meta = round6Meta()
     // count: cursor+skip are guard-supported shape keys; _all is a legal
     // count-select key alongside scalars
     expect(
@@ -1866,7 +1869,10 @@ describe('guard-shape validator parity (prisma-guard 1.33 runtime)', () => {
     expect(
       argsShapeConfigProblem(meta, 'count', { select: { items: true } }),
     ).toMatch(/must be a scalar/)
+  })
 
+  it('round-6 semantics: unique null and null operators', () => {
+    const meta = round6Meta()
     // unique-selector forced null is guard-rejected
     expect(findUniqueWhereConfigProblem(meta, { id: null })).toMatch(
       /does not match the field type/,
@@ -1879,7 +1885,10 @@ describe('guard-shape validator parity (prisma-guard 1.33 runtime)', () => {
     expect(filterWhereConfigProblem(meta, { name: { equals: null } })).toMatch(
       /operator/,
     )
+  })
 
+  it('round-6 semantics: operator surface and nested not', () => {
+    const meta = round6Meta()
     // operator surface: String search, Json array_* and strict path,
     // enum equals/not only
     expect(
@@ -1951,7 +1960,10 @@ describe('guard-shape validator parity (prisma-guard 1.33 runtime)', () => {
     expect(
       filterWhereConfigProblem(meta, { nums: { in: [1, '2'] } }),
     ).toBeNull()
+  })
 
+  it('round-6 semantics: nested select exclusivity', () => {
+    const meta = round6Meta()
     // nested select/include exclusivity and exact _count keys
     expect(
       argsShapeConfigProblem(meta, 'findMany', {
@@ -1963,7 +1975,10 @@ describe('guard-shape validator parity (prisma-guard 1.33 runtime)', () => {
         select: { _count: { select: { items: true }, take: 2 } },
       }),
     ).toMatch(/only the "select" key/)
+  })
 
+  it('round-6 semantics: emitted schemas carry operator surface', () => {
+    const meta = round6Meta()
     // emitted schemas carry the same surface
     const schema = buildModelAwareArgsSchema('findMany', meta, {
       where: {
@@ -1977,22 +1992,25 @@ describe('guard-shape validator parity (prisma-guard 1.33 runtime)', () => {
       properties?: Record<string, { properties?: Record<string, unknown> }>
     }
     const nameOps = where.properties?.name?.properties
-    expect(nameOps && 'search' in nameOps).toBe(true)
+    expect(nameOps).toBeDefined()
+    expect(Object.keys(nameOps ?? {})).toContain('search')
     const metaOps = where.properties?.meta?.properties
-    expect(metaOps && 'array_contains' in metaOps).toBe(true)
+    expect(metaOps).toBeDefined()
+    expect(Object.keys(metaOps ?? {})).toContain('array_contains')
     expect(
-      metaOps &&
-        JSON.stringify((metaOps as { path?: { minItems?: number } }).path),
+      JSON.stringify((metaOps as { path?: { minItems?: number } }).path),
     ).toContain('"minItems":1')
     // equals:true wraps as anyOf [base, operator-object]
     const colorNode = where.properties?.color as {
       anyOf?: Array<{ properties?: Record<string, unknown> }>
     }
     const colorOps = colorNode?.anyOf?.[1]?.properties
-    expect(colorOps && 'in' in colorOps).toBe(true)
-    expect(colorOps && 'notIn' in colorOps).toBe(true)
-    expect(colorOps && 'gte' in colorOps).toBe(false)
-    expect(colorOps && 'equals' in colorOps).toBe(true)
+    expect(colorOps).toBeDefined()
+    const colorKeys = Object.keys(colorOps ?? {})
+    expect(colorKeys).toContain('in')
+    expect(colorKeys).toContain('notIn')
+    expect(colorKeys).not.toContain('gte')
+    expect(colorKeys).toContain('equals')
   })
 
   it('round-9 semantics: null continuation, enum-list base, Decimal/BigInt forms', () => {

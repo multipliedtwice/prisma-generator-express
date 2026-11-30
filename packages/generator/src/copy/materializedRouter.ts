@@ -134,23 +134,26 @@ const parseOrderByParam = (raw: unknown): OrderByDef | undefined => {
   return raw
 }
 
+const parseOrderByObject = (obj: Record<string, unknown>): OrderByDef | undefined => {
+  const keys = Object.keys(obj)
+  if (keys.length === 0) return undefined
+  const field = keys[0]
+  const dirRaw = obj[field]
+  if (dirRaw === 'asc' || dirRaw === 'desc')
+    return { field, direction: dirRaw }
+  if (dirRaw && typeof dirRaw === 'object') {
+    const dirObj = dirRaw as { sort?: unknown; nulls?: unknown }
+    const direction = validateSort(dirObj.sort)
+    const nulls = validateNullsOrder(dirObj.nulls)
+    return { field, direction, nulls }
+  }
+  return { field }
+}
+
 const parseOrderByJson = (parsed: unknown): OrderByDef | undefined => {
   if (typeof parsed === 'string') return parsed
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    const keys = Object.keys(parsed as Record<string, unknown>)
-    if (keys.length === 0) return undefined
-    const field = keys[0]
-    const dirRaw = (parsed as Record<string, unknown>)[field]
-    if (dirRaw === 'asc' || dirRaw === 'desc')
-      return { field, direction: dirRaw }
-    if (dirRaw && typeof dirRaw === 'object') {
-      const dirObj = dirRaw as { sort?: unknown; nulls?: unknown }
-      const direction = validateSort(dirObj.sort)
-      const nulls = validateNullsOrder(dirObj.nulls)
-      return { field, direction, nulls }
-    }
-    return { field }
-  }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+    return parseOrderByObject(parsed as Record<string, unknown>)
   throw new HttpError(400, 'invalid orderBy shape')
 }
 
@@ -200,6 +203,39 @@ const validateViewConfig = (viewName: string, def: ViewDef): void => {
   }
 }
 
+const buildViewSql = (
+  req: Request,
+  def: ViewDef,
+  defaults: { defaultLimit: number; maxLimit: number },
+) => {
+  const take = clampInt(
+    req.query.take,
+    def.defaultLimit ?? defaults.defaultLimit,
+    1,
+    def.maxLimit ?? defaults.maxLimit,
+  )
+  const skip = clampInt(req.query.skip, 0, 0, Number.MAX_SAFE_INTEGER)
+
+  const queryOrderBy = parseOrderByParam(req.query.orderBy)
+  if (queryOrderBy) enforceAllowlist(queryOrderBy, def.allowedOrderBy)
+  const effectiveOrderBy = queryOrderBy ?? def.orderBy
+
+  if (skip > 0 && !effectiveOrderBy) {
+    throw new HttpError(
+      400,
+      'skip requires orderBy for deterministic pagination',
+    )
+  }
+
+  const text =
+    'SELECT * FROM ' +
+    buildFqn(def) +
+    buildOrderBy(effectiveOrderBy) +
+    ' LIMIT $1 OFFSET $2'
+
+  return { text, take, skip }
+}
+
 export const materializedViewsRouter = (
   opts: MaterializedRouterOptions,
 ): Router => {
@@ -224,33 +260,14 @@ export const materializedViewsRouter = (
         if (!def) throw new HttpError(404, 'unknown view')
         if (def.authorize) await def.authorize(req, viewName, def)
 
-        const take = clampInt(
-          req.query.take,
-          def.defaultLimit ?? defaultLimit,
-          1,
-          def.maxLimit ?? maxLimit,
-        )
-        const skip = clampInt(req.query.skip, 0, 0, Number.MAX_SAFE_INTEGER)
-
-        const queryOrderBy = parseOrderByParam(req.query.orderBy)
-        if (queryOrderBy) enforceAllowlist(queryOrderBy, def.allowedOrderBy)
-        const effectiveOrderBy = queryOrderBy ?? def.orderBy
-
-        if (skip > 0 && !effectiveOrderBy) {
-          throw new HttpError(
-            400,
-            'skip requires orderBy for deterministic pagination',
-          )
-        }
-
-        const sql =
-          'SELECT * FROM ' +
-          buildFqn(def) +
-          buildOrderBy(effectiveOrderBy) +
-          ' LIMIT $1 OFFSET $2'
+        const sql = buildViewSql(req, def, {
+          defaultLimit,
+          maxLimit,
+        })
+        const { text, take, skip } = sql
 
         const rows = await opts.prisma.$queryRawUnsafe<unknown[]>(
-          sql,
+          text,
           take,
           skip,
         )

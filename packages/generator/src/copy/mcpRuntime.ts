@@ -476,40 +476,42 @@ function assertNoTransportHooks(
 
 }
 
-function validateMcpOperation(
-  input: CreateMcpReadToolInput | CreateMcpWriteToolInput,
-  write: boolean,
-): { location: string; writeStrategy: McpWriteStrategy } {
-  const operationName: string = input.operation
-  if (write && operationName === 'updateEach') {
+function assertWritableOperation(model: string, operationName: string): void {
+  if (operationName === 'updateEach') {
     throw new Error(
       'MCP tool for ' +
-        input.model +
+        model +
         '.updateEach: refused. updateEach bypasses guard shapes entirely, ' +
         'and every MCP tool must execute through a guard.',
     )
   }
-  const allowedOperations = write ? MCP_WRITE_OPERATIONS : MCP_READ_OPERATIONS
-  if (!allowedOperations.has(input.operation)) {
-    throw new Error(
-      'MCP tool for ' +
-        input.model +
-        '.' +
-        input.operation +
-        ': this release exposes ' +
-        (write
-          ? 'create, createMany, createManyAndReturn, update, updateMany, updateManyAndReturn, upsert, delete and deleteMany only.'
-          : 'findMany, findUnique, findFirst, count and findManyPaginated only.'),
-    )
-  }
+}
 
-  const location = input.model + '.' + input.operation + ' (MCP)'
-  const writeStrategy: McpWriteStrategy =
-    'writeStrategy' in input && input.writeStrategy
-      ? input.writeStrategy
-      : 'regular'
+function assertAllowedOperation(
+  model: string,
+  operation: string,
+  write: boolean,
+): void {
+  const allowedOperations = write ? MCP_WRITE_OPERATIONS : MCP_READ_OPERATIONS
+  if (allowedOperations.has(operation)) return
+  throw new Error(
+    'MCP tool for ' +
+      model +
+      '.' +
+      operation +
+      ': this release exposes ' +
+      (write
+        ? 'create, createMany, createManyAndReturn, update, updateMany, updateManyAndReturn, upsert, delete and deleteMany only.'
+        : 'findMany, findUnique, findFirst, count and findManyPaginated only.'),
+  )
+}
+
+function assertReturningWriteStrategy(
+  location: string,
+  operationName: string,
+  writeStrategy: McpWriteStrategy,
+): void {
   if (
-    write &&
     writeStrategy === 'throwOnNonReturning' &&
     (operationName === 'createMany' || operationName === 'updateMany')
   ) {
@@ -522,7 +524,77 @@ function validateMcpOperation(
         'AndReturn) instead.',
     )
   }
+}
+
+function validateMcpOperation(
+  input: CreateMcpReadToolInput | CreateMcpWriteToolInput,
+  write: boolean,
+): { location: string; writeStrategy: McpWriteStrategy } {
+  const operationName: string = input.operation
+  if (write) assertWritableOperation(input.model, operationName)
+  assertAllowedOperation(input.model, input.operation, write)
+
+  const location = input.model + '.' + input.operation + ' (MCP)'
+  const writeStrategy: McpWriteStrategy =
+    'writeStrategy' in input && input.writeStrategy
+      ? input.writeStrategy
+      : 'regular'
+  if (write) assertReturningWriteStrategy(location, operationName, writeStrategy)
   return { location, writeStrategy }
+}
+
+function declaredVariantShape(
+  guardShape: unknown,
+  variantKey: string | undefined,
+): unknown {
+  return variantKey !== undefined &&
+    isPlainObject(guardShape) &&
+    variantKey in (guardShape as Record<string, unknown>)
+    ? (guardShape as Record<string, unknown>)[variantKey]
+    : guardShape
+}
+
+function mcpToolDescription(d: {
+  write: boolean
+  isList: boolean
+  operation: string
+  model: string
+  destructive: boolean
+  defaultLimit: number
+  maxResultBytes: number
+  effectiveMax: number
+}): string {
+  if (d.write) {
+    return (
+      'Guarded ' +
+      d.operation +
+      ' over ' +
+      d.model +
+      ' through the same pipeline as REST: guard enforcement, forced values, classified errors.' +
+      ' Explicitly allowlisted by the application; authorization runs before any database call.' +
+      (d.destructive ? ' This operation is destructive (destructiveHint).' : '') +
+      ' Results larger than ' +
+      d.maxResultBytes +
+      ' UTF-8 bytes are rejected.'
+    )
+  }
+  return (
+    'Read-only ' +
+    d.operation +
+    ' over ' +
+    d.model +
+    ' through the guarded REST pipeline.' +
+    (d.isList
+      ? ' Rows are limited: take defaults to ' +
+        d.defaultLimit +
+        ', must be a positive integer, and is clamped down to ' +
+        d.effectiveMax +
+        " (the guard shape may cap lower); take above the guard shape's own max is rejected."
+      : '') +
+    ' Results larger than ' +
+    d.maxResultBytes +
+    ' UTF-8 bytes are rejected — narrow take or select.'
+  )
 }
 
 function validateStaticWriteShapes(
@@ -661,12 +733,10 @@ function createMcpOperationTool(
       // Fail closed: a caller whose variant cannot be resolved gets NO tool.
       if (!routed.ok) return null
 
-      const variantShape =
-        routed.variantKey !== undefined &&
-        isPlainObject(opConfig.guardShape) &&
-        routed.variantKey in (opConfig.guardShape as Record<string, unknown>)
-          ? (opConfig.guardShape as Record<string, unknown>)[routed.variantKey]
-          : opConfig.guardShape
+      const variantShape = declaredVariantShape(
+        opConfig.guardShape,
+        routed.variantKey,
+      )
 
       const schema = schemaOperation
         ? buildModelAwareWriteArgsSchema(
@@ -681,34 +751,16 @@ function createMcpOperationTool(
           ? shared.maxLimit
           : Math.min(shared.maxLimit, takeCfg.max)
 
-      const description = write
-        ? 'Guarded ' +
-          input.operation +
-          ' over ' +
-          input.model +
-          ' through the same pipeline as REST: guard enforcement, forced values, classified errors.' +
-          ' Explicitly allowlisted by the application; authorization runs before any database call.' +
-          (meta.destructive
-            ? ' This operation is destructive (destructiveHint).'
-            : '') +
-          ' Results larger than ' +
-          shared.maxResultBytes +
-          ' UTF-8 bytes are rejected.'
-        : 'Read-only ' +
-          input.operation +
-          ' over ' +
-          input.model +
-          ' through the guarded REST pipeline.' +
-          (isList
-            ? ' Rows are limited: take defaults to ' +
-              shared.defaultLimit +
-              ', must be a positive integer, and is clamped down to ' +
-              effectiveMax +
-              " (the guard shape may cap lower); take above the guard shape's own max is rejected."
-            : '') +
-          ' Results larger than ' +
-          shared.maxResultBytes +
-          ' UTF-8 bytes are rejected — narrow take or select.'
+      const description = mcpToolDescription({
+        write,
+        isList,
+        operation: input.operation,
+        model: input.model,
+        destructive: meta.destructive,
+        defaultLimit: shared.defaultLimit,
+        maxResultBytes: shared.maxResultBytes,
+        effectiveMax,
+      })
 
       // every tool acts on this application's own database — a closed world
       // (the MCP default for openWorldHint is true)
@@ -744,6 +796,88 @@ function createMcpOperationTool(
   }
 }
 
+function mcpErrorResult(error: unknown) {
+  // actionable MCP-specific failures keep their message in EVERY
+  // environment — classifyError would strip them under NODE_ENV=production
+  if (error instanceof McpAuthorizationError) {
+    return isErrorResult(error.message)
+  }
+  if (error instanceof McpResultSizeError) {
+    return isErrorResult(error.message)
+  }
+  const classified = classifyError(error)
+  return isErrorResult(classified.message, classified.status)
+}
+
+function injectEmptyWhere(
+  sanitized: Record<string, unknown>,
+  write: boolean,
+  operation: string,
+): Record<string, unknown> {
+  return write &&
+    sanitized.where === undefined &&
+    OPERATION_BY_NAME[operation].requiredBodyFields.includes('where')
+    ? { ...sanitized, where: {} }
+    : sanitized
+}
+
+function resolvedVariantShape(
+  guardShape: unknown,
+  variantKey: string | undefined,
+): unknown {
+  return variantKey !== undefined && isPlainObject(guardShape)
+    ? (guardShape as Record<string, unknown>)[variantKey]
+    : guardShape
+}
+
+function assertResolvedListShapeBounded(
+  guardShape: unknown,
+  variantKey: string | undefined,
+  location: string,
+  defaultLimit: number,
+): void {
+  // dynamic list shapes: the resolved shape must bound rows, with room for
+  // the injected default — classified 500, no database call
+  requireListShapeTake(
+    resolvedVariantShape(guardShape, variantKey),
+    location + ' resolved shape',
+    defaultLimit,
+  )
+}
+
+function isPositiveIntegerTake(raw: unknown): raw is number {
+  return typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw) && raw > 0
+}
+
+// pre-guard take normalization for list queries: take must be a positive
+// integer (the guard rejects anything else); above maxLimit clamps down
+function normalizeListTake(
+  current: Record<string, unknown>,
+  shared: McpSharedOptions,
+  guardShape: unknown,
+  variantKey: string | undefined,
+): void {
+  const raw = current.take
+  if (raw === undefined) {
+    current.take = shared.defaultLimit
+    return
+  }
+  if (!isPositiveIntegerTake(raw)) {
+    throw new HttpError(400, 'Invalid take: must be a positive integer')
+  }
+  // the effective bound is the smaller of maxLimit and the resolved
+  // shape's take.max — exactly what the tool description states; the
+  // guard's own stricter rejection sits behind this as backstop
+  const takeCfg = takeConfigOfShape(resolvedVariantShape(guardShape, variantKey))
+  const effectiveMax =
+    takeCfg.kind === 'none'
+      ? shared.maxLimit
+      : Math.min(shared.maxLimit, takeCfg.max)
+  if (raw > effectiveMax) {
+    current.take = effectiveMax
+  }
+}
+
 async function runMcpCall(deps: {
   input: CreateMcpReadToolInput | CreateMcpWriteToolInput
   opConfig: NormalizedOperationConfig<McpHook, McpHook>
@@ -770,12 +904,7 @@ async function runMcpCall(deps: {
     // a fully forced selector leaves `where` optional in the schema; the operation
     // core still requires the body field (REST parity), so the empty object
     // is injected and guard merges the forced selector into it
-    const args =
-      write &&
-      sanitized.where === undefined &&
-      OPERATION_BY_NAME[input.operation].requiredBodyFields.includes('where')
-        ? { ...sanitized, where: {} }
-        : sanitized
+    const args = injectEmptyWhere(sanitized, write, input.operation)
     // REST write routes carry no query channel: parsedQuery stays empty and
     // the body channel alone feeds the operation core
     const holder: { value?: Record<string, unknown> } = {
@@ -821,55 +950,20 @@ async function runMcpCall(deps: {
     })
     settleStage(guard)
 
-    // dynamic list shapes: the resolved shape must bound rows, with room for
-    // the injected default — classified 500, no database call
     if (isList) {
-      const resolvedMap = guard.guardShape
-      const shapeForCheck =
-        routed.variantKey !== undefined && isPlainObject(resolvedMap)
-          ? (resolvedMap as Record<string, unknown>)[routed.variantKey]
-          : resolvedMap
-      requireListShapeTake(
-        shapeForCheck,
-        location + ' resolved shape',
+      assertResolvedListShapeBounded(
+        guard.guardShape,
+        routed.variantKey,
+        location,
         shared.defaultLimit,
       )
+      normalizeListTake(
+        holder.value as Record<string, unknown>,
+        shared,
+        guard.guardShape,
+        routed.variantKey,
+      )
     }
-
-    // pre-guard take normalization for list queries: take must be a positive
-    // integer (the guard rejects anything else); above maxLimit clamps down
-    const normalizeListTake = (): void => {
-      const current = holder.value as Record<string, unknown>
-      const raw = current.take
-      if (raw === undefined) {
-        current.take = shared.defaultLimit
-      } else if (
-        typeof raw !== 'number' ||
-        !Number.isFinite(raw) ||
-        !Number.isInteger(raw) ||
-        raw <= 0
-      ) {
-        throw new HttpError(400, 'Invalid take: must be a positive integer')
-      } else {
-        // the effective bound is the smaller of maxLimit and the resolved
-        // shape's take.max — exactly what the tool description states; the
-        // guard's own stricter rejection sits behind this as backstop
-        const resolvedShape =
-          routed.variantKey !== undefined && isPlainObject(guard.guardShape)
-            ? (guard.guardShape as Record<string, unknown>)[routed.variantKey]
-            : guard.guardShape
-        const takeCfg = takeConfigOfShape(resolvedShape)
-        const effectiveMax =
-          takeCfg.kind === 'none'
-            ? shared.maxLimit
-            : Math.min(shared.maxLimit, takeCfg.max)
-        if (raw > effectiveMax) {
-          current.take = effectiveMax
-        }
-      }
-    }
-
-    if (isList) normalizeListTake()
 
     // 7. execute — the SAME shared stage REST uses. Write cores read their
     // arguments from ctx.body, exactly like the REST write routes: the tool
@@ -890,16 +984,7 @@ async function runMcpCall(deps: {
 
     return encodeMcpResult(result, input, shared, write)
   } catch (error) {
-    // actionable MCP-specific failures keep their message in EVERY
-    // environment — classifyError would strip them under NODE_ENV=production
-    if (error instanceof McpAuthorizationError) {
-      return isErrorResult(error.message)
-    }
-    if (error instanceof McpResultSizeError) {
-      return isErrorResult(error.message)
-    }
-    const classified = classifyError(error)
-    return isErrorResult(classified.message, classified.status)
+    return mcpErrorResult(error)
   }
 }
 

@@ -5,6 +5,11 @@ type Case = { name: string; run: () => unknown }
 
 const show = (v: unknown) => JSON.stringify(v)
 
+const prop = (value: any, key: string) => value?.[key]
+
+const formatThrow = (name: string, err: any) =>
+  `THROW ${name}\n      -> ${prop(prop(err, 'constructor'), 'name')} status=${prop(err, 'status')} code=${prop(err, 'code')}\n      -> ${prop(err, 'message')?.slice(0, 400)}`
+
 function report(cases: Case[], title: string) {
   console.log('\n=== ' + title + ' ===')
   for (const c of cases) {
@@ -12,9 +17,7 @@ function report(cases: Case[], title: string) {
       const out = c.run()
       console.log(`PASS  ${c.name}\n      -> ${show(out)}`)
     } catch (err: any) {
-      console.log(
-        `THROW ${c.name}\n      -> ${err?.constructor?.name} status=${err?.status} code=${err?.code}\n      -> ${err?.message?.slice(0, 400)}`,
-      )
+      console.log(formatThrow(c.name, err))
     }
   }
 }
