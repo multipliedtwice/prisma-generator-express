@@ -5,7 +5,15 @@
     "packages/*"
   ],
   "resolutions": {
-    "deepmerge-ts@npm:7.1.5": "npm:8.0.2"
+    "deepmerge-ts@npm:7.1.5": "npm:8.0.2",
+    "effect": "^3.22.1",
+    "mysql2": "^3.25.0",
+    "glob@^13.0.0": "^14.0.6",
+    "glob@^13.0.6": "^14.0.6",
+    "minimatch@^10.0.3": "^11.0.8",
+    "minimatch@^10.1.1": "^11.0.8",
+    "minimatch@^10.2.2": "^11.0.8",
+    "minimatch@^10.2.5": "^11.0.8"
   },
   "devDependencies": {
     "@commitlint/cli": "20.5.0",

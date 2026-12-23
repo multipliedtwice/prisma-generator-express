@@ -18,10 +18,11 @@
     "@prisma/client": "6.19.3",
     "prisma": "6.19.3",
     "prisma-guard": "1.33.0",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "overrides": {
-    "deepmerge-ts": "8.0.2"
+    "deepmerge-ts": "8.0.2",
+    "effect": "^3.22.1"
   },
   "devDependencies": {
     "tsx": "4.23.8"
